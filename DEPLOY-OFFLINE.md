@@ -1,4 +1,4 @@
-# JASCA v1.4.0 — 폐쇄망 배포 / 데이터 보존
+# JASCA v1.5.0 — 폐쇄망 배포 / 데이터 보존
 
 ## 가장 중요한 점
 
@@ -18,7 +18,7 @@
 
 | 파일 | 용도 |
 |---|---|
-| jasca-v1.4.0.tar.gz | Linux/amd64 서비스 이미지 `jasca:v1.4.0`만 포함(Trivy 0.76.2 실행 파일 포함) |
+| jasca-v1.5.0.tar.gz | Linux/amd64 서비스 이미지 `jasca:v1.5.0`만 포함(Trivy 0.76.2 실행 파일 포함) |
 | postgres-v17.11-jasca1.tar.gz | 별도 선택 이미지 `postgres:v17.11-jasca1` (공식 17.11-bookworm 기반, 쓰지 않는 gosu·snakeoil 키 제거, root로 실행 불가) |
 | jasca.yaml | Secret·ConfigMap·PVC·Deployment·Service·Ingress. 사내 PostgreSQL 접속 정보까지 이 파일 하나에 적습니다 |
 | postgres.yaml | 사내 DB가 없을 때만 쓰는 전용 PostgreSQL·영구 PVC·내부 Service·NetworkPolicy |
@@ -36,16 +36,16 @@
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS # 이번에 반입한 파일 검증
-podman load -i jasca-v1.4.0.tar.gz
+podman load -i jasca-v1.5.0.tar.gz
 podman load -i postgres-v17.11-jasca1.tar.gz # postgres.yaml을 쓸 때만
-podman image inspect jasca:v1.4.0 --format '{{.Os}}/{{.Architecture}}'
+podman image inspect jasca:v1.5.0 --format '{{.Os}}/{{.Architecture}}'
 ```
 
 **Podman load만으로 Kubernetes containerd에 이미지가 등록되지는 않습니다.** 실행 가능한 모든 워커의 실제 CRI에 반입하세요.
 
 ```sh
 # 일반 containerd
-sudo ctr -n k8s.io images import jasca-v1.4.0.tar.gz
+sudo ctr -n k8s.io images import jasca-v1.5.0.tar.gz
 sudo ctr -n k8s.io images import postgres-v17.11-jasca1.tar.gz # postgres.yaml을 쓸 때만
 # k3s는 sudo k3s ctr images import, RKE2는 해당 런타임의 socket/ctr 사용.
 ```
@@ -339,7 +339,7 @@ kubectl -n jasca exec jasca-postgres-0 -- pg_dump -U jasca -d jasca -Fc > jasca.
 | 역할이 반영되지 않음 | 관리 → SSO의 역할 이름이 Keycloak 역할 이름과 같은지, 토큰에 역할이 실리는지(Client scopes → Evaluate)를 봅니다. 역할은 다음 로그인 때 반영됩니다. |
 | 부서가 비어 있음 | 위 "첫 로그인에서 부서가 비어 있을 때"를 보세요. |
 | 동기화 실패(관리 → Keycloak 동기화의 마지막 오류) | 서비스 계정 Secret, `view-users` 역할, Issuer URL에 `/realms/`가 있는지 확인하고 **지금 동기화**를 눌러 오류 문구를 봅니다. |
-| 서버 스캔이 "실패"로 끝남 | 스캔 상세의 원인 문구를 먼저 봅니다. "Trivy 실행에 실패했습니다"는 원인이 서버 로그(`server scan <번호>:` 줄)에 있습니다. 제한 시간(**관리 → Trivy DB → 스캔 옵션**에서 정하고, 비워 두면 `JASCA_SCAN_TIMEOUT_MIN`, 기본 15분), 메모리 한도(OOMKilled), 압축 파일 형식(zip, tar, tar.gz만)도 봅니다. |
+| 서버 스캔이 "실패"로 끝남 | 스캔 상세의 원인 문구를 먼저 봅니다. "Trivy 실행에 실패했습니다"는 원인이 서버 로그(`server scan <번호>:` 줄)에 있습니다. 제한 시간(**관리 → Trivy DB → 스캔 옵션**에서 정하고, 비워 두면 `JASCA_SCAN_TIMEOUT_MIN`, 기본 15분), 메모리 한도(OOMKilled), 풀 수 없는 파일(exe 설치 프로그램, rar, egg/alz, 암호가 걸린 압축 파일)인지도 봅니다. |
 | 스캔 파일 업로드가 507 "서버 저장 공간이 부족해 지금은 파일을 받을 수 없습니다" | 데이터 볼륨(`jasca-data`)의 남은 공간이 "올리는 파일 + 압축 해제 상한(`JASCA_MAX_EXTRACT_MB`)"보다 적습니다. 대기 중인 스캔이 끝나면 파일이 지워져 공간이 비니 잠시 뒤 다시 올리면 됩니다. 자주 나오면 PVC를 늘리세요. 남은 공간은 **관리 → 시스템 상태**의 **데이터 볼륨** 항목(관리자 MCP 도구 `system_status`의 `data_volume`)에 나오고, 모자라기 전에 "주의"로 바뀝니다. |
 | 업로드가 413 | 보고서는 `JASCA_MAX_REPORT_MB`(기본 50), 스캔 파일은 `JASCA_MAX_SCAN_UPLOAD_MB`(기본 2048)가 상한입니다. Ingress `proxy-body-size`도 함께 봅니다. |
 | CI 업로드가 401 | 토큰이 만료·폐기됐거나, 다른 프로젝트의 토큰이거나, 권한 범위에 `upload`가 없습니다. 토큰은 해당 프로젝트 키의 경로에서만 쓸 수 있습니다. |
