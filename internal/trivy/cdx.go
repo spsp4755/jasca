@@ -7,8 +7,9 @@ import (
 )
 
 // Package is one inventory entry. SrcName/SrcVersion (the OS source package, full version) are needed for
-// Debian/Ubuntu, whose advisories are keyed by source package.
-type Package struct{ PURL, Name, Version, Ecosystem, SrcName, SrcVersion string }
+// Debian/Ubuntu, whose advisories are keyed by source package. Path, when set, is the file the package was found in:
+// Trivy reports it back as the package's and its findings' path.
+type Package struct{ PURL, Name, Version, Ecosystem, SrcName, SrcVersion, Path string }
 
 var purlType = map[string]string{
 	"npm": "npm", "pypi": "pypi", "pip": "pypi", "maven": "maven", "go": "golang", "golang": "golang", "gomod": "golang",
@@ -69,6 +70,9 @@ func CycloneDXWithOS(osi *OSInfo, pkgs []Package) ([]byte, error) {
 		}
 		if p.SrcVersion != "" {
 			c.Properties = append(c.Properties, prop{"aquasecurity:trivy:SrcVersion", p.SrcVersion})
+		}
+		if p.Path != "" {
+			c.Properties = append(c.Properties, prop{"aquasecurity:trivy:FilePath", p.Path})
 		}
 		comps = append(comps, c)
 	}

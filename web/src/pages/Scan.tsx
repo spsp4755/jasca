@@ -81,6 +81,7 @@ export default function Scan() {
 
       {s && <PolicyBanner s={s} />}
       {s?.summary.warnings?.map((w) => <div key={w} className="alert alert-warn" role="status"><Icon name="alert" /><span>{w}</span></div>)}
+      {s?.summary.notes?.map((n) => <div key={n} className="alert alert-info" role="status"><Icon name="info" /><span>{n}</span></div>)}
 
       <div className="detail-grid">
         <div className="detail-main">

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/spsp4755/jasca/internal/formats"
+	"github.com/spsp4755/jasca/internal/trivy"
 )
 
 func init() {
@@ -185,7 +186,8 @@ func TestScanJobWithFakeTrivy(t *testing.T) {
 		t.Fatalf("old secret: %s (scanners not passed to ingest)", st)
 	}
 	calls := readLog(logPath)
-	if len(calls) != 1 || !strings.HasPrefix(calls[0], "fs|"+work+"/src|files=") || !strings.Contains(calls[0], "package-lock.json,src/a.js") {
+	// two passes over the same tree: lock files (fs), then what is installed and built (rootfs)
+	if len(calls) != 2 || !strings.HasPrefix(calls[0], "fs|"+work+"/src|files=") || !strings.Contains(calls[0], "package-lock.json,src/a.js") || !strings.HasPrefix(calls[1], "rootfs|"+work+"/src|") {
 		t.Fatalf("trivy calls: %v", calls)
 	}
 	if auditCount(t, s, "scan.job") != 1 {
@@ -201,7 +203,7 @@ func TestScanJobWithFakeTrivy(t *testing.T) {
 		t.Fatalf("image scan %s %q", st, e)
 	}
 	work = filepath.Join(s.cfg.DataDir, "work", itoa(id))
-	if calls := readLog(logPath); len(calls) != 2 || calls[1] != "image|"+work+"/upload" {
+	if calls := readLog(logPath); len(calls) != 3 || calls[2] != "image|"+work+"/upload" {
 		t.Fatalf("trivy calls: %v", calls)
 	}
 	// Java archives are skipped only after Trivy failed at one (TestImageWithJarsWithoutJavaDB), never up front
@@ -610,7 +612,7 @@ func TestTrivyOptionsReachEveryRun(t *testing.T) {
 	files := []string{"--skip-dirs=-rf", "--skip-dirs=node_modules", "--skip-files=**/*.min.js"}
 	check := func(what, kind string, want, not []string) {
 		t.Helper()
-		b, _ := os.ReadFile(argsPath)
+		b, _ := os.ReadFile(argsPath + "." + kind)
 		a := strings.Split(string(b), "\n")
 		if a[0] != kind {
 			t.Fatalf("%s: ran %q, want %s", what, a[0], kind)
@@ -627,7 +629,7 @@ func TestTrivyOptionsReachEveryRun(t *testing.T) {
 				}
 			}
 		}
-		os.Remove(argsPath)
+		os.Remove(argsPath + "." + kind)
 	}
 	run := func() {
 		t.Helper()
@@ -638,6 +640,7 @@ func TestTrivyOptionsReachEveryRun(t *testing.T) {
 	mustScanJob(t, s, ck, "web-src", "fs", mkZip(t, arEnt{name: "package-lock.json", body: "{}"}))
 	run()
 	check("fs scan", "fs", append(slices.Concat(everywhere, files), "--include-dev-deps", "--scanners"), nil)
+	check("fs scan, installed pass", "rootfs", slices.Concat(everywhere, files), []string{"--include-dev-deps"})
 	mustScanJob(t, s, ck, "app", "image", mkTarGz(t, false, arEnt{name: "manifest.json", body: "[]"}))
 	run()
 	check("image scan", "image", slices.Concat(everywhere, files), []string{"--include-dev-deps"})
@@ -724,6 +727,7 @@ type scanOut struct {
 		Open     int      `json:"open"`
 		Packages *int     `json:"packages"`
 		Warnings []string `json:"warnings"`
+		Notes    []string `json:"notes"`
 	} `json:"summary"`
 	Policy *policyResult `json:"policy"`
 }
@@ -785,8 +789,8 @@ func TestScanNeedsTrivyDB(t *testing.T) {
 	wantCode(t, postScanJob(t, s, ck, "web", fields, mkZip(t, arEnt{name: "a", body: "x"})), 201, "with a DB")
 }
 
-// trivy fs never opens a JAR, so a source scan runs a second pass (trivy rootfs) over the Java archives alone and
-// stores both as one report. Without a Java DB that pass cannot run: the scan succeeds and says what it left out.
+// trivy fs never opens a JAR, so a source scan runs a second pass (trivy rootfs) over the same tree and stores both
+// as one report. Without a Java DB that pass skips the Java archives: the scan succeeds and says what it left out.
 func TestScanJobJavaArchives(t *testing.T) {
 	s := testServer(t)
 	ctx := context.Background()
@@ -794,7 +798,6 @@ func TestScanJobJavaArchives(t *testing.T) {
 	logPath := useFakeTrivy(t, s, []byte(npmDoc))
 	jarOut, argsPath := filepath.Join(t.TempDir(), "jar.json"), filepath.Join(t.TempDir(), "args")
 	os.WriteFile(jarOut, []byte(jarDoc), 0o644)
-	t.Setenv("FAKETRIVY_OUT_ROOTFS", jarOut)
 	t.Setenv("FAKETRIVY_ARGS", argsPath)
 	if err := s.putSetting(ctx, "trivy", map[string]any{"scanners": []string{"vuln", "secret"}, "severities": []string{"CRITICAL", "HIGH"}, "skip_dirs": []string{"vendor"}}); err != nil {
 		t.Fatal(err)
@@ -809,10 +812,15 @@ func TestScanJobJavaArchives(t *testing.T) {
 	if sc.Policy == nil || !sc.Policy.Passed {
 		t.Fatalf("no Java DB: the rest was examined, so the policy is judged as usual: %+v", sc.Policy)
 	}
-	if calls := readLog(logPath); len(calls) != 1 || !strings.HasPrefix(calls[0], "fs|") {
+	// the second pass still reads everything else that is installed; it is told to leave the Java archives alone
+	if calls := readLog(logPath); len(calls) != 2 || !strings.HasPrefix(calls[0], "fs|") || !strings.HasPrefix(calls[1], "rootfs|") {
 		t.Fatalf("no Java DB: trivy calls %v", calls)
 	}
+	if args, _ := os.ReadFile(argsPath); !strings.Contains(string(args), "--skip-files=**/*.jar\n") || !strings.Contains(string(args), "--skip-files=**/*.war") {
+		t.Fatalf("no Java DB: args of the second pass:\n%s", args)
+	}
 
+	t.Setenv("FAKETRIVY_OUT_ROOTFS", jarOut)
 	fakeJavaDB(t, s)
 	id, sc := runScan(t, s, ck, "app", "fs", src)
 	if sc.Status != "done" || sc.Summary.Packages == nil || *sc.Summary.Packages != 2 || len(sc.Summary.Warnings) != 0 {
@@ -820,14 +828,14 @@ func TestScanJobJavaArchives(t *testing.T) {
 	}
 	work := filepath.Join(s.cfg.DataDir, "work", itoa(id))
 	calls := readLog(logPath)
-	if len(calls) != 3 || !strings.HasPrefix(calls[1], "fs|"+work+"/src|") || calls[2] != "rootfs|"+work+"/jars|files=lib/a.jar,sub/dir/B.WAR" {
+	if len(calls) != 4 || !strings.HasPrefix(calls[2], "fs|"+work+"/src|") || calls[3] != "rootfs|"+work+"/src|files=lib/a.jar,package-lock.json,readme.txt,sub/dir/B.WAR" {
 		t.Fatalf("trivy calls: %v", calls)
 	}
-	// the Java pass looks for vulnerabilities only (secrets were the first pass's job) under the admin's options
+	// the second pass looks for vulnerabilities only (secrets were the first pass's job) under the admin's options
 	args, _ := os.ReadFile(argsPath)
 	a := strings.Split(string(args), "\n")
-	if a[0] != "rootfs" || a[slices.Index(a, "--scanners")+1] != "vuln" || !slices.Contains(a, "--severity=CRITICAL,HIGH") || !slices.Contains(a, "--skip-dirs=vendor") {
-		t.Fatalf("Java pass args: %v", a)
+	if a[0] != "rootfs" || a[slices.Index(a, "--scanners")+1] != "vuln" || !slices.Contains(a, "--severity=CRITICAL,HIGH") || !slices.Contains(a, "--skip-dirs=vendor") || strings.Contains(string(args), "*.jar") {
+		t.Fatalf("second pass args: %v", a)
 	}
 	for rule, path := range map[string]string{"CVE-2021-23337": "package-lock.json", "CVE-2021-44228": "lib/a.jar"} {
 		if n := qInt(t, s, `select count(*) from findings f join scan_findings sf on sf.finding_id=f.id where sf.scan_id=$1 and f.rule_id=$2 and f.pkg_path=$3`, id, rule, path); n != 1 {
@@ -850,7 +858,7 @@ func TestScanJobJavaArchives(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.RemoveAll(filepath.Join(s.trivyCacheDir(), "java-db"))
-	if _, sc := runScan(t, s, ck, "app", "fs", src); sc.Status != "done" || len(sc.Summary.Warnings) != 0 || len(readLog(logPath)) != 4 {
+	if _, sc := runScan(t, s, ck, "app", "fs", src); sc.Status != "done" || len(sc.Summary.Warnings) != 0 || len(readLog(logPath)) != 5 {
 		t.Fatalf("vuln scanner off: %+v, calls %v", sc, readLog(logPath))
 	}
 }
@@ -880,7 +888,7 @@ func TestScanNothingExamined(t *testing.T) {
 	_, ck := memberSession(t, s)
 	useFakeTrivy(t, s, []byte(emptyDoc))
 	_, sc := runScan(t, s, ck, "notes", "fs", mkZip(t, arEnt{name: "notes.txt", body: "hello"}))
-	if sc.Status != "done" || sc.Summary.Packages == nil || *sc.Summary.Packages != 0 || len(sc.Summary.Warnings) != 1 || !strings.Contains(sc.Summary.Warnings[0], "찾지 못했습니다") {
+	if sc.Status != "done" || sc.Summary.Packages == nil || *sc.Summary.Packages != 0 || len(sc.Summary.Warnings) != 1 || !strings.Contains(sc.Summary.Warnings[0], "파일 1개를 확인했지만") {
 		t.Fatalf("nothing examined: %+v", sc)
 	}
 	if sc.Policy == nil || sc.Policy.Passed || len(sc.Policy.Reasons) != 1 {
@@ -894,6 +902,18 @@ func TestScanNothingExamined(t *testing.T) {
 	useFakeTrivy(t, s, []byte(emptyDoc))
 	if _, sc := runScan(t, s, ck, "app", "fs", mkZip(t, arEnt{name: "notes.txt", body: "hello"})); sc.Summary.Open == 0 {
 		t.Fatalf("a scan that examined nothing resolved the target's findings: %+v", sc)
+	}
+	// one file that is no archive is scanned under the name it was uploaded with ("upload.bin" here)
+	logPath := filepath.Join(t.TempDir(), "log")
+	t.Setenv("FAKETRIVY_LOG", logPath)
+	id, sc := runScan(t, s, ck, "lone", "fs", []byte("not an archive"))
+	if calls := readLog(logPath); sc.Status != "done" || len(calls) != 2 || calls[0] != "fs|"+filepath.Join(s.cfg.DataDir, "work", itoa(id), "src")+"|files=upload.bin" {
+		t.Fatalf("a plain file: %+v, trivy calls %v", sc, calls)
+	}
+	// an archive inside that cannot be opened is said, next to what the rest came to
+	if _, sc := runScan(t, s, ck, "inside", "fs", mkZip(t, arEnt{name: "a.txt", body: "x"}, arEnt{name: "broken.zip", body: "PK\x03\x04 cut short"})); len(sc.Summary.Warnings) != 2 ||
+		!strings.Contains(sc.Summary.Warnings[0], "압축 파일 1개는 풀지 못해") || !strings.Contains(sc.Summary.Warnings[1], "파일 2개를 확인했지만") {
+		t.Fatalf("an archive inside that cannot be opened: %+v", sc)
 	}
 	// only Java archives and no Java DB: both warnings
 	if _, sc := runScan(t, s, ck, "war", "fs", mkZip(t, arEnt{name: "build/app.war", body: "PK"})); len(sc.Summary.Warnings) != 2 || sc.Policy.Passed {
@@ -945,7 +965,7 @@ func TestImageUploadedAsSource(t *testing.T) {
 		_, sc := runScan(t, s, ck, name, "fs", c.file)
 		calls := readLog(logPath)
 		if c.want == "" {
-			if sc.Status != "done" || len(calls) != 1 {
+			if sc.Status != "done" || len(calls) != 2 || strings.Contains(calls[0], "blobs/") {
 				t.Errorf("%s: %s %q, trivy calls %v", name, sc.Status, sc.Error, calls)
 			}
 		} else if sc.Status != "failed" || !strings.Contains(sc.Error, c.want) || len(calls) != 0 {
@@ -1066,4 +1086,84 @@ func TestServerScanJavaRealTrivy(t *testing.T) {
 		t.Fatalf("recheck after a scan with JARs added findings: %d → %d", open, count(`select count(*) from findings`))
 	}
 	t.Logf("with a Java DB: %d packages, %d findings, recheck added none", len(rep.Packages), len(rep.Findings))
+}
+
+// What neither Trivy pass can read: JASCA names the components itself (Rust crates in an executable, a library's
+// banner in a bundled script) and has Trivy look them up as an SBOM. The scan notes that the list is an inference;
+// that is not a warning: nothing was left out.
+func TestScanIdentifiesComponents(t *testing.T) {
+	s := testServer(t)
+	_, ck := memberSession(t, s)
+	logPath := useFakeTrivy(t, s, []byte(emptyDoc))
+	sbomOut := filepath.Join(t.TempDir(), "sbom.json")
+	os.WriteFile(sbomOut, []byte(`{"SchemaVersion":2,"ArtifactName":"identified.cdx.json","ArtifactType":"cyclonedx","Results":[{"Target":"","Class":"lang-pkgs","Type":"cargo",
+		"Packages":[{"Name":"rustls","Version":"0.20.0","FilePath":"app/app.exe"}],
+		"Vulnerabilities":[{"VulnerabilityID":"CVE-2024-32650","PkgName":"rustls","InstalledVersion":"0.20.0","Severity":"HIGH","PkgPath":"app/app.exe"}]}]}`), 0o644)
+	t.Setenv("FAKETRIVY_OUT_SBOM", sbomOut)
+	exe := "MZ\x90\x00" + strings.Repeat("\x00", 2000) + `C:\Users\b\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\rustls-0.20.0\src\conn.rs` + "\x00" +
+		`/home/b/.cargo/registry/src/index.crates.io-6f17d22bba15001f/md-5-0.10.6/src/lib.rs` + "\x00" + `C:\b\cargo\registry\src\index.crates.io-1949cf8c6b5b557f\rustls-0.20.0\src\msgs.rs`
+	id, sc := runScan(t, s, ck, "desktop", "fs", mkZip(t,
+		arEnt{name: "app/app.exe", body: exe},
+		arEnt{name: "app/web/vendor.js", body: "/*! jQuery v3.4.1 | (c) JS Foundation */\n!function(){}();\n/*! markdown-it 12.0.4 https://github.com/markdown-it/markdown-it @license MIT */"},
+		arEnt{name: "app/web/plugin.js", body: "// requires jQuery v1.9.1 or later, Bootstrap v3.0.0"}, // a mention is not the library
+		arEnt{name: "app/node_modules/jquery/dist/jquery.min.js", body: "/*! jQuery v3.4.1 | (c) JS Foundation */"}))
+	if sc.Status != "done" || len(sc.Summary.Warnings) != 0 || len(sc.Summary.Notes) != 1 || !strings.Contains(sc.Summary.Notes[0], "구성 요소 4개를 알아냈습니다") || sc.Summary.Open != 1 {
+		t.Fatalf("%+v", sc)
+	}
+	if n := qInt(t, s, `select count(*) from findings f join scan_findings sf on sf.finding_id=f.id where sf.scan_id=$1 and f.rule_id='CVE-2024-32650' and f.pkg_path='app/app.exe'`, id); n != 1 {
+		t.Fatalf("the finding of the identified crate: %d", n)
+	}
+	// the stored report holds the third pass too
+	if raw := do(t, s, "GET", "/api/v1/scans/"+itoa(id)+"/raw", nil, ck).Body.String(); !strings.Contains(raw, "CVE-2024-32650") {
+		t.Fatalf("raw report: %s", raw)
+	}
+	calls := readLog(logPath)
+	if len(calls) != 3 || !strings.HasPrefix(calls[2], "sbom|") {
+		t.Fatalf("trivy calls: %v", calls)
+	}
+}
+
+func TestIdentify(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	crate := func(name string) string {
+		return `C:\b\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\` + name + `\src\lib.rs` + "\x00"
+	}
+	// a path cut by the end of a 1MB block, pre-release versions, a name with digits and dashes, and things that are not crates
+	pad := strings.Repeat("x", 1<<20-len("MZ")-40)
+	write("bin/app.exe", "MZ"+pad+crate("wgpu-hal-30.0.1")+crate("md-5-0.10.6")+crate("tokio-1.40.0-rc.1")+crate("wgpu-hal-30.0.1")+
+		`registry\src\x\not a crate\src `+`HKLM\Software\registry\src`+crate("noversion"))
+	write("bin/elf", "\x7fELF"+`/root/.cargo/registry/src/index.crates.io-6f17d22bba15001f/serde_json-1.0.120/src/de.rs`)
+	write("bin/known.exe", "MZ"+crate("ring-0.17.14"))
+	write("notes.txt", crate("ring-0.17.14")) // not an executable
+	write("web/app.js", "/*! @license DOMPurify 2.2.6 | (c) Cure53 */\n/*!\n * Bootstrap v4.5.0 (https://getbootstrap.com/)\n */\n//     Underscore.js 1.9.1\n"+
+		`{bundleType:0,version:"17.0.2",rendererPackageName:"react-dom"}`+"\n/**\n * @license\n * Lodash lodash.com/license | Underscore.js 1.8.3 underscorejs.org/LICENSE\n */")
+	write("web/node_modules/x/x.js", "/*! jQuery v3.4.1 | */")
+	write("web/readme.md", "/*! jQuery v3.4.1 | */")
+	got, err := identify(context.Background(), dir, map[string]bool{"bin/known.exe": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []string
+	for _, p := range got {
+		list = append(list, p.Ecosystem+":"+p.Name+"@"+p.Version+" "+p.Path)
+	}
+	want := []string{
+		"cargo:wgpu-hal@30.0.1 bin/app.exe", "cargo:md-5@0.10.6 bin/app.exe", "cargo:tokio@1.40.0-rc.1 bin/app.exe",
+		"cargo:serde_json@1.0.120 bin/elf",
+		"npm:bootstrap@4.5.0 web/app.js", "npm:react-dom@17.0.2 web/app.js", "npm:dompurify@2.2.6 web/app.js", "npm:underscore@1.9.1 web/app.js",
+	}
+	if !slices.Equal(list, want) {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(list, "\n"), strings.Join(want, "\n"))
+	}
+	bom, _ := trivy.CycloneDX(got)
+	if !strings.Contains(string(bom), `"purl":"pkg:cargo/wgpu-hal@30.0.1","properties":[{"name":"aquasecurity:trivy:FilePath","value":"bin/app.exe"}]`) {
+		t.Fatalf("SBOM: %s", bom)
+	}
 }

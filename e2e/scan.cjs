@@ -72,10 +72,10 @@ L.run(async () => {
     return L.until(async () => { const s = await kim.api.get(`/scans/${scan_id}`); return ["done", "failed"].includes(s.status) && s; }, `${target}: scan finished`, 120000);
   };
   const notes = await scanFile("notes", pack("notes", [["notes.txt", "nothing to examine here"]]));
-  L.ok(notes.status === "done" && notes.summary.packages === 0 && /찾지 못했습니다/.test(notes.summary.warnings?.[0]), "an archive with nothing to examine: done, 0 packages, a warning that says so");
+  L.ok(notes.status === "done" && notes.summary.packages === 0 && /구성 요소를 알려 주는 정보가 없어/.test(notes.summary.warnings?.[0]), "an archive with nothing to examine: done, 0 packages, a warning that says so");
   L.ok(notes.policy.passed === false && notes.policy.reasons.length === 1, "and its policy does not pass: " + notes.policy.reasons[0]);
   await page.goto(`${L.BASE}/scans/${notes.id}`);
-  await page.getByText(/검사할 수 있는 패키지나 설정 파일을 찾지 못했습니다/).waitFor();
+  await page.getByText(/구성 요소를 알려 주는 정보가 없어 취약점을 검사하지 못했습니다/).waitFor();
   L.ok(await page.getByText("정책 통과").count() === 0 && (await page.getByText("정책 실패").count()) > 0, "the scan page shows the warning and no green 정책 통과");
   await L.shot(page, "scan-nothing-examined");
   const jar = await scanFile("with-jar", pack("with-jar", [["package-lock.json", lock], ["lib/app.jar", "PK"], ["build/app.war", "PK"]]));

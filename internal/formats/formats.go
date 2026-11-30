@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -45,7 +47,34 @@ func (r *Report) add(f Finding) {
 	r.Findings = append(r.Findings, f)
 }
 
-// Merge adds the packages and findings of o, a second report on the same target.
+// MergeInstalled adds o, the pass over what is installed and built (trivy rootfs) in the tree whose lock files r
+// was read from. What a lock file of the same ecosystem lists, in the same directory or above, is left out:
+// node_modules beside a package-lock.json would repeat every package, development ones included. Java archives are
+// always added: a build file names what is wanted, the archive is what ships. It returns the paths of what it left
+// out, for the stored report to leave out as well.
+func (r *Report) MergeInstalled(o *Report) map[string]bool {
+	locked := map[[2]string]bool{} // ecosystem, directory of a lock file
+	for _, p := range r.Packages {
+		locked[[2]string{p.Ecosystem, path.Dir(p.Path)}] = true
+	}
+	drop := map[string]bool{} // paths of the packages left out; their findings go with them
+	for _, p := range o.Packages {
+		for d := path.Dir(p.Path); p.Ecosystem != "maven" && !drop[p.Path]; d = path.Dir(d) {
+			if drop[p.Path] = locked[[2]string{p.Ecosystem, d}]; d == "." || d == "/" {
+				break
+			}
+		}
+		if !drop[p.Path] {
+			r.Packages = append(r.Packages, p)
+		}
+	}
+	kept := *o
+	kept.Packages, kept.Findings = nil, slices.DeleteFunc(slices.Clone(o.Findings), func(f Finding) bool { return drop[f.PkgPath] })
+	r.Merge(&kept)
+	return drop
+}
+
+// Merge adds the packages and findings of o, another report on the same target.
 func (r *Report) Merge(o *Report) {
 	r.Packages = append(r.Packages, o.Packages...)
 	for _, f := range o.Findings {

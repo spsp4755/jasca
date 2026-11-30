@@ -162,25 +162,72 @@ func Run(ctx context.Context, o Options, kind, input string, stdout io.Writer) e
 	return fmt.Errorf("trivy %s: %w: %s", kind, err, msg)
 }
 
-// Report is the report as it is stored and downloaded: ArtifactName, where Trivy wrote the server's work path, becomes
-// name, and the results of the Java archive pass (extra, nil when there was none) follow the others. SchemaVersion
-// and ArtifactName go first because format detection reads only the head of a report.
-func Report(main, extra []byte, name string) ([]byte, error) {
+// Without is the report doc less the packages and vulnerabilities found at paths (a package's FilePath, or its
+// result's Target), and less the results that held nothing else: what a scan left out of a pass, the stored report
+// leaves out too.
+func Without(doc []byte, paths map[string]bool) ([]byte, error) {
 	var m map[string]json.RawMessage
-	var a, b struct{ Results []json.RawMessage }
+	var results []map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &m); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(m["Results"], &results); err != nil || len(paths) == 0 {
+		return doc, nil // no results to take anything from
+	}
+	kept := results[:0]
+	for _, r := range results {
+		var target string
+		json.Unmarshal(r["Target"], &target)
+		left, had := 0, false
+		for key, field := range map[string]string{"Packages": "FilePath", "Vulnerabilities": "PkgPath"} {
+			var items []map[string]json.RawMessage
+			if json.Unmarshal(r[key], &items) != nil || items == nil {
+				continue
+			}
+			had = true
+			items = slices.DeleteFunc(items, func(it map[string]json.RawMessage) bool {
+				p := target
+				if s := ""; json.Unmarshal(it[field], &s) == nil && s != "" {
+					p = s
+				}
+				return paths[p]
+			})
+			left += len(items)
+			r[key], _ = json.Marshal(items)
+		}
+		if left > 0 || !had {
+			kept = append(kept, r)
+		}
+	}
+	m["Results"], _ = json.Marshal(kept)
+	return json.Marshal(m)
+}
+
+// Report is the report as it is stored and downloaded: ArtifactName, where Trivy wrote the server's work path, becomes
+// name, and the results of the later passes over the same upload (extra; a nil one is skipped) follow the others.
+// SchemaVersion and ArtifactName go first because format detection reads only the head of a report.
+func Report(main []byte, name string, extra ...[]byte) ([]byte, error) {
+	var m map[string]json.RawMessage
+	var a struct{ Results []json.RawMessage }
 	if err := json.Unmarshal(main, &m); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(main, &a); err != nil {
 		return nil, err
 	}
-	if extra != nil {
-		if err := json.Unmarshal(extra, &b); err != nil {
+	rs := a.Results
+	for _, e := range extra {
+		var b struct{ Results []json.RawMessage }
+		if e == nil {
+			continue
+		}
+		if err := json.Unmarshal(e, &b); err != nil {
 			return nil, err
 		}
+		rs = append(rs, b.Results...)
 	}
 	m["ArtifactName"], _ = json.Marshal(name)
-	if rs := append(a.Results, b.Results...); len(rs) > 0 {
+	if len(rs) > 0 {
 		m["Results"], _ = json.Marshal(rs)
 	}
 	var compact, out bytes.Buffer

@@ -277,8 +277,9 @@ func TestTrivySamePackageTwoPaths(t *testing.T) {
 	}
 }
 
-// A server scan of source runs Trivy twice (lock files, then Java archives); the two reports become one.
-func TestMerge(t *testing.T) {
+// A server scan of source runs Trivy twice (lock files, then what is installed and built); the two reports become
+// one, and an installed copy of what a lock file above it lists is not reported a second time.
+func TestMergeInstalled(t *testing.T) {
 	parse := func(doc string) *Report {
 		r, err := trivyParser{}.Parse(strings.NewReader(doc))
 		if err != nil {
@@ -290,13 +291,41 @@ func TestMerge(t *testing.T) {
 	jar := `{"SchemaVersion":2,"ArtifactName":"jars","Results":[{"Target":"Java","Class":"lang-pkgs","Type":"jar",
 		"Packages":[{"Name":"org.apache.logging.log4j:log4j-core","Version":"2.14.1","FilePath":"lib/log4j-core-2.14.1.jar"}],"Vulnerabilities":[` + vuln + `]}]}`
 	r := parse(`{"SchemaVersion":2,"ArtifactName":"src","Results":[{"Target":".env","Class":"secret","Secrets":[{"RuleID":"aws-access-key-id","Match":"x"}]}]}`)
-	r.Merge(parse(jar))
+	r.MergeInstalled(parse(jar))
 	if len(r.Packages) != 1 || r.Packages[0].Path != "lib/log4j-core-2.14.1.jar" || r.Packages[0].Ecosystem != "maven" || len(r.Findings) != 2 ||
 		!r.Complete["secret:trivy"] || !r.Complete["vuln:trivy"] {
 		t.Fatalf("%+v", r)
 	}
-	r.Merge(parse(jar)) // the same finding again is one finding
+	r.MergeInstalled(parse(jar)) // the same finding again is one finding
 	if len(r.Findings) != 2 {
 		t.Fatalf("findings after a repeated merge: %d", len(r.Findings))
+	}
+
+	lodash := func(path string) string {
+		return `{"Name":"lodash","Version":"4.17.15","FilePath":"` + path + `"}],"Vulnerabilities":[{"VulnerabilityID":"CVE-2021-23337","PkgName":"lodash","InstalledVersion":"4.17.15","Severity":"HIGH","PkgPath":"` + path + `"}`
+	}
+	// lock files: npm in web/, Maven at the root
+	r = parse(`{"SchemaVersion":2,"ArtifactName":"src","Results":[
+		{"Target":"web/package-lock.json","Class":"lang-pkgs","Type":"npm","Packages":[{"Name":"lodash","Version":"4.17.15"}]},
+		{"Target":"pom.xml","Class":"lang-pkgs","Type":"pom","Packages":[{"Name":"org.apache.logging.log4j:log4j-core","Version":"2.14.1"}]}]}`)
+	r.MergeInstalled(parse(`{"SchemaVersion":2,"ArtifactName":"src","Results":[
+		{"Target":"Node.js","Class":"lang-pkgs","Type":"node-pkg","Packages":[` + lodash("web/node_modules/lodash/package.json") + `]},
+		{"Target":"Node.js","Class":"lang-pkgs","Type":"node-pkg","Packages":[` + lodash("tools/app/node_modules/lodash/package.json") + `]},
+		{"Target":"web/bin/server","Class":"lang-pkgs","Type":"gobinary","Packages":[{"Name":"stdlib","Version":"v1.26.0"}],
+			"Vulnerabilities":[{"VulnerabilityID":"CVE-2026-1","PkgName":"stdlib","InstalledVersion":"v1.26.0","Severity":"HIGH"}]},
+		{"Target":"Java","Class":"lang-pkgs","Type":"jar","Packages":[{"Name":"org.apache.logging.log4j:log4j-core","Version":"2.14.1","FilePath":"lib/log4j-core-2.14.1.jar"}],"Vulnerabilities":[` + vuln + `]}]}`))
+	var paths, rules []string
+	for _, p := range r.Packages {
+		paths = append(paths, p.Path)
+	}
+	for _, f := range r.Findings {
+		rules = append(rules, f.RuleID+"@"+f.PkgPath)
+	}
+	// under web/ the lock file speaks for npm (not for Go); tools/app has no lock file; a JAR is always its own entry
+	if got, want := strings.Join(paths, " "), "web/package-lock.json pom.xml tools/app/node_modules/lodash/package.json web/bin/server lib/log4j-core-2.14.1.jar"; got != want {
+		t.Errorf("packages: %s", got)
+	}
+	if got, want := strings.Join(rules, " "), "CVE-2021-23337@tools/app/node_modules/lodash/package.json CVE-2026-1@web/bin/server CVE-2021-44228@lib/log4j-core-2.14.1.jar"; got != want {
+		t.Errorf("findings: %s", got)
 	}
 }

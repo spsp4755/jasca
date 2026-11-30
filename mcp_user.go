@@ -935,7 +935,7 @@ func mcpUploadCommands(m *mcpCall, raw json.RawMessage) (any, error) {
 	auth := `-H "Authorization: Bearer $JASCA_MCP_KEY"`
 	out := map[string]any{
 		"needs":               "JASCA_MCP_KEY in the environment: the same key this MCP connection uses (jsu_…). Ask the user to set it; never print the key.",
-		"scan_source_archive": "curl -fsS " + auth + " -F kind=fs -F target=<name> -F ref=<version> -F file=@<source.zip|source.tar.gz> " + base + "/scan-jobs",
+		"scan_source_archive": "curl -fsS " + auth + " -F kind=fs -F target=<name> -F ref=<version> -F file=@<app.zip|app.tar.gz|app.msi|app.jar> " + base + "/scan-jobs",
 		"scan_image_file":     "curl -fsS " + auth + " -F kind=image -F target=<image name> -F file=@<image.tar from docker/podman save> " + base + "/scan-jobs",
 		"upload_report":       "curl -fsS " + auth + " --data-binary @<report.json> \"" + base + "/scans?target=<name>&kind=<image|repo|fs|sbom>&ref=<version>\"",
 		"notes": []string{

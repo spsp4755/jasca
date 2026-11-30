@@ -83,8 +83,8 @@ export interface PolicyResult { passed: boolean; reasons: string[]; error?: stri
 export interface Scan {
   id: number; project_id: number; target_id: number; target_kind: TargetKind; target_name: string; source: ScanSource;
   format: string; ref: string; status: JobState; error: string; created_by_user: number | null; created_by_token: number | null; created_by: string;
-  /** packages: how many the scan examined. warnings: what it could not examine (Java archives without a Java DB, nothing recognisable). */
-  summary: Partial<Counts> & { os?: { family: string; name: string }; packages?: number; warnings?: string[]; db_updated_at?: string }; policy: PolicyResult | null; has_raw: boolean;
+  /** packages: how many the scan examined. warnings: what it could not examine (Java archives without a Java DB, nothing recognisable). notes: how it came by the result (components it named itself). */
+  summary: Partial<Counts> & { os?: { family: string; name: string }; packages?: number; warnings?: string[]; notes?: string[]; db_updated_at?: string }; policy: PolicyResult | null; has_raw: boolean;
   created_at: string; finished_at: string | null;
 }
 export interface ScanPage { items: Scan[]; next_before: number | null }

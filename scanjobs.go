@@ -30,7 +30,8 @@ func (s *server) scanJobRoutes() {
 }
 
 type scanJobPayload struct {
-	Kind   string `json:"kind"` // fs | image
+	Kind   string `json:"kind"`           // fs | image
+	File   string `json:"file,omitempty"` // the upload's own name: a file that is no archive is scanned under it
 	Target string `json:"target"`
 	Ref    string `json:"ref,omitempty"` // the version the uploader named; an image's own tag is used without it
 }
@@ -126,6 +127,7 @@ func (s *server) handleScanJobCreate(w http.ResponseWriter, r *http.Request, c *
 				badRequest(w, "파일은 하나만 올리세요.")
 				return
 			}
+			p.File = part.FileName()
 			f, err := os.Create(filepath.Join(tmp, "upload"))
 			if err != nil {
 				writeInternal(w, "scan job: create upload", err)
@@ -162,7 +164,7 @@ func (s *server) handleScanJobCreate(w http.ResponseWriter, r *http.Request, c *
 		}
 	}
 	if p.Kind != "fs" && p.Kind != "image" {
-		badRequest(w, "kind는 fs(압축 파일) 또는 image(docker save 이미지 tar)로 지정하세요.")
+		badRequest(w, "kind는 fs(파일 또는 압축 파일) 또는 image(docker save 이미지 tar)로 지정하세요.")
 		return
 	}
 	if p.Target == "" || utf8.RuneCountInString(p.Target) > 512 || len(p.Ref) > 512 {
@@ -302,9 +304,16 @@ var errTrivyRun = errors.New("trivy failed")
 // What a finished scan says it could not examine (summary.warnings), and why a scan that examined nothing does not
 // pass the policy.
 const (
-	warnJavaFiles    = "Java DB가 설치되지 않아 JAR/WAR/EAR 파일 %d개는 검사하지 않았습니다. 관리자가 관리 → Trivy DB에서 javadb.tar.gz를 올린 뒤 다시 스캔하세요."
-	warnJavaImage    = "Java DB가 설치되지 않아 이미지 안의 JAR/WAR/EAR 파일은 검사하지 않았습니다. 관리자가 관리 → Trivy DB에서 javadb.tar.gz를 올린 뒤 다시 스캔하세요."
-	warnNothing      = "검사할 수 있는 패키지나 설정 파일을 찾지 못했습니다. 지원 형식: 패키지 잠금 파일(package-lock.json, go.mod, pom.xml, requirements.txt 등), JAR/WAR/EAR(Java DB 필요), 컨테이너 이미지. 파일 종류와 압축한 폴더가 맞는지 확인하세요."
+	warnJavaFiles = "Java DB가 설치되지 않아 JAR/WAR/EAR 파일 %d개는 검사하지 않았습니다. 관리자가 관리 → Trivy DB에서 javadb.tar.gz를 올린 뒤 다시 스캔하세요."
+	warnJavaImage = "Java DB가 설치되지 않아 이미지 안의 JAR/WAR/EAR 파일은 검사하지 않았습니다. 관리자가 관리 → Trivy DB에서 javadb.tar.gz를 올린 뒤 다시 스캔하세요."
+	warnNested    = "안에 든 압축 파일 %d개는 풀지 못해 검사에서 빠졌습니다(손상, 암호, 용량 초과)."
+	// not something left out, but how the list was made (summary.notes)
+	noteIdentified = "실행 파일과 스크립트에 남은 표시로 구성 요소 %d개를 알아냈습니다(Rust 라이브러리의 소스 경로, JavaScript 라이브러리의 머리말). Trivy가 직접 읽은 목록이 아니어서, 표시가 남지 않은 구성 요소는 빠져 있을 수 있습니다."
+	// what Trivy tells a component by; everything else is opaque to it
+	readable         = "읽을 수 있는 것은 패키지 목록(package-lock.json, go.mod, pom.xml, requirements.txt 등), 설치된 패키지(node_modules, Python 패키지, JAR/WAR/EAR), Go 실행 파일, SBOM입니다."
+	warnNothing      = "검사할 수 있는 패키지나 설정 파일을 찾지 못했습니다. " + readable + " 파일 종류가 맞는지 확인하세요."
+	warnNothingFiles = "파일 %d개를 확인했지만 구성 요소를 알려 주는 정보가 없어 취약점을 검사하지 못했습니다. " + readable + " 그 밖의 실행 파일(exe, dll)과 하나로 합친 JavaScript는 안에 든 라이브러리를 알 수 없습니다."
+	warnSetupExe     = " exe 설치 프로그램은 풀 수 없습니다. 설치한 폴더를 zip으로 묶어 올리면 그 안의 파일을 검사합니다."
 	notJudgedNothing = "검사한 패키지나 설정 파일이 없어 정책을 통과로 판정하지 않았습니다."
 )
 
@@ -319,21 +328,15 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 	if _, err := os.Stat(input); os.IsNotExist(err) { // removed when a restart interrupted an earlier run
 		return &archiveError{"업로드한 파일이 없습니다(서버 재시작 등). 다시 올려 주세요."}
 	}
-	var jars []string // Java archives of a source upload: trivy fs never opens them
+	var up unpacked
 	if p.Kind == "fs" {
 		src := filepath.Join(work, "src")
-		if err := extractArchive(ctx, input, src, s.cfg.MaxExtractMB<<20); err != nil {
+		var err error
+		if up, err = extractArchive(ctx, input, p.File, src, s.cfg.MaxExtractMB<<20); err != nil {
 			return err
 		}
 		os.Remove(input) // frees the disk before trivy runs
 		input = src
-		var err error
-		if jars, err = sourceTree(ctx, src); err != nil {
-			return err
-		}
-	}
-	if !slices.Contains(opts.Scanners, "vuln") || (len(opts.PkgTypes) > 0 && !slices.Contains(opts.PkgTypes, "library")) {
-		jars = nil // the admin switched library vulnerabilities off: nothing to run, nothing to warn about
 	}
 	out, err := os.Create(filepath.Join(work, "report.json"))
 	if err != nil {
@@ -352,7 +355,7 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 		}
 		return err
 	}
-	var warnings []string
+	var warnings, notes []string
 	err = run(opts, p.Kind, input, out)
 	if errors.Is(err, trivy.ErrNoJavaDB) && p.Kind == "image" { // scan everything else and say what was left out
 		if err = out.Truncate(0); err == nil {
@@ -371,33 +374,31 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 		}
 		return fmt.Errorf("%w: %w", errTrivyRun, err)
 	}
-	var jout *os.File // the report of the Java pass
-	if db, _ := trivy.Status(s.trivyCacheDir()); len(jars) > 0 && !db.JavaDB {
-		warnings = append(warnings, fmt.Sprintf(warnJavaFiles, len(jars)))
-	} else if len(jars) > 0 {
-		// rootfs also reads node_modules, site-packages and binaries, which the lock files already covered: it gets
-		// the Java archives alone, at the paths they had, and looks for vulnerabilities only
-		jdir := filepath.Join(work, "jars")
-		for _, rel := range jars {
-			if err := os.MkdirAll(filepath.Dir(filepath.Join(jdir, rel)), 0o755); err != nil {
-				return err
-			}
-			if err := os.Rename(filepath.Join(input, rel), filepath.Join(jdir, rel)); err != nil {
-				return err
+	// trivy fs reads lock files and nothing that is installed or built: a second pass (trivy rootfs) reads the Java
+	// archives, node_modules, Python packages and Go binaries of the same tree, for vulnerabilities only. Not when
+	// the admin switched library vulnerabilities off: nothing to run, nothing to warn about.
+	var jout *os.File
+	jopts := opts
+	if p.Kind == "fs" && slices.Contains(opts.Scanners, "vuln") && (len(opts.PkgTypes) == 0 || slices.Contains(opts.PkgTypes, "library")) {
+		jopts.Scanners = []string{"vuln"}
+		if db, _ := trivy.Status(s.trivyCacheDir()); !db.JavaDB {
+			if jopts.NoJavaDB = true; up.jars > 0 {
+				warnings = append(warnings, fmt.Sprintf(warnJavaFiles, up.jars))
 			}
 		}
-		if jout, err = os.Create(filepath.Join(work, "java.json")); err != nil {
+		if jout, err = os.Create(filepath.Join(work, "installed.json")); err != nil {
 			return err
 		}
 		defer jout.Close()
-		jopts := opts
-		jopts.Scanners = []string{"vuln"}
-		if err := run(jopts, "rootfs", jdir, jout); err != nil {
+		if err := run(jopts, "rootfs", input, jout); err != nil {
 			if ctx.Err() != nil {
 				return err
 			}
 			return fmt.Errorf("%w: %w", errTrivyRun, err)
 		}
+	}
+	if up.skipped > 0 {
+		warnings = append(warnings, fmt.Sprintf(warnNested, up.skipped))
 	}
 	// keep the raw report like an upload when it fits the report limit
 	var raw []byte
@@ -415,24 +416,73 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 	if err != nil {
 		return fmt.Errorf("%w: parse report: %v", errTrivyRun, err)
 	}
-	var jraw []byte
-	if jout != nil {
-		if _, err := jout.Seek(0, io.SeekStart); err != nil {
+	// more merges a later pass into the report, and into the raw report while the whole fits the report limit
+	var extra [][]byte
+	more := func(f *os.File, merge func(*formats.Report) map[string]bool) error {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		jrep, err := parser.Parse(jout)
+		r, err := parser.Parse(f)
 		if err != nil {
-			return fmt.Errorf("%w: parse java report: %v", errTrivyRun, err)
+			return fmt.Errorf("%w: parse %s: %v", errTrivyRun, filepath.Base(f.Name()), err)
 		}
-		rep.Merge(jrep)
-		if fi, err := jout.Stat(); raw == nil || err != nil || fi.Size()+int64(len(raw)) > s.cfg.MaxReportMB<<20 {
+		left := merge(r) // paths the merge left out: the stored report leaves them out too
+		size := int64(len(raw))
+		for _, e := range extra {
+			size += int64(len(e))
+		}
+		if fi, err := f.Stat(); raw == nil || err != nil || fi.Size()+size > s.cfg.MaxReportMB<<20 {
 			raw = nil
-		} else if jraw, err = os.ReadFile(jout.Name()); err != nil {
+			return nil
+		}
+		b, err := os.ReadFile(f.Name())
+		if err == nil {
+			b, err = trivy.Without(b, left)
+		}
+		extra = append(extra, b)
+		return err
+	}
+	if jout != nil {
+		if err := more(jout, rep.MergeInstalled); err != nil {
 			return err
+		}
+		// what neither pass can read: JASCA names the components itself and Trivy looks them up, as for an SBOM
+		known := map[string]bool{}
+		for _, pk := range rep.Packages {
+			known[pk.Path] = true
+		}
+		found, err := identify(ctx, input, known)
+		if err != nil {
+			return err
+		}
+		if len(found) > 0 {
+			bom, err := trivy.CycloneDX(found)
+			if err != nil {
+				return err
+			}
+			bomPath := filepath.Join(work, "identified.cdx.json")
+			if err := os.WriteFile(bomPath, bom, 0o644); err != nil {
+				return err
+			}
+			iout, err := os.Create(filepath.Join(work, "identified.json"))
+			if err != nil {
+				return err
+			}
+			defer iout.Close()
+			if err := run(jopts, "sbom", bomPath, iout); err != nil {
+				if ctx.Err() != nil {
+					return err
+				}
+				return fmt.Errorf("%w: %w", errTrivyRun, err)
+			}
+			if err := more(iout, func(r *formats.Report) map[string]bool { rep.Merge(r); return nil }); err != nil {
+				return err
+			}
+			notes = append(notes, fmt.Sprintf(noteIdentified, len(found)))
 		}
 	}
-	if raw != nil { // one report for both passes, named after the target instead of the work directory
-		if raw, err = trivy.Report(raw, jraw, p.Target); err != nil {
+	if raw != nil { // one report for every pass, named after the target instead of the work directory
+		if raw, err = trivy.Report(raw, p.Target, extra...); err != nil {
 			return fmt.Errorf("%w: rewrite report: %v", errTrivyRun, err)
 		}
 	}
@@ -440,7 +490,13 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 	// Such a scan is not marked complete either, so a wrong file sent to a target does not resolve its open findings.
 	notJudged := ""
 	if len(rep.Packages) == 0 && len(rep.Findings) == 0 && len(rep.Complete) == 0 {
-		warnings, notJudged = append(warnings, warnNothing), notJudgedNothing
+		w := warnNothing
+		if p.Kind == "fs" {
+			if w = fmt.Sprintf(warnNothingFiles, up.files); strings.EqualFold(filepath.Ext(p.File), ".exe") {
+				w += warnSetupExe
+			}
+		}
+		warnings, notJudged = append(warnings, w), notJudgedNothing
 	} else {
 		for _, sc := range opts.Scanners { // trivy JSON does not say which scanners ran
 			rep.Complete[sc+":trivy"] = true
@@ -451,6 +507,6 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 		ref = rep.Ref
 	}
 	_, err = s.ingest(ctx, ingestInput{ProjectID: projectID, TargetKind: p.Kind, TargetName: p.Target, Ref: ref,
-		Source: "server", Report: rep, Raw: raw, UserID: j.CreatedBy, ScanID: j.ScanID, Warnings: warnings, NotJudged: notJudged})
+		Source: "server", Report: rep, Raw: raw, UserID: j.CreatedBy, ScanID: j.ScanID, Warnings: warnings, Notes: notes, NotJudged: notJudged})
 	return err
 }

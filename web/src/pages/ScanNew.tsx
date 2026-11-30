@@ -21,13 +21,13 @@ const NEW = "__new__";
 const LAST_PROJECT = "jasca.scan.project";
 type Kind = "fs" | "image";
 const KIND_TEXT: Record<Kind, [string, string]> = {
-  fs: ["소스 코드·패키지", "프로젝트 폴더를 압축한 zip, tar, tar.gz"],
+  fs: ["소스 코드·패키지", "압축 파일(zip, tar.gz, 7z 등), 설치 파일(msi, rpm, deb), JAR, 실행 파일"],
   image: ["컨테이너 이미지", "docker save 또는 podman save로 만든 tar"],
 };
 // how to make each kind of file: [title, where to run it, command, what gets read]
 const PREP: [string, string, string, string][] = [
   ["소스 코드·패키지", "프로젝트 폴더 안에서", "tar czf ../app.tar.gz --exclude=.git .",
-    "의존성 잠금 파일(package-lock.json, go.mod, pom.xml, requirements.txt 등)과 JAR·WAR 파일을 읽습니다. Windows에서는 폴더를 zip으로 압축해도 됩니다."],
+    "패키지 목록(package-lock.json, go.mod, pom.xml, requirements.txt 등), 설치된 패키지(node_modules, Python 패키지, JAR·WAR), Go 실행 파일을 읽습니다. 폴더를 묶은 zip·7z, 설치 파일(msi, rpm, deb), JAR 하나도 그대로 올릴 수 있고, 안에 든 압축 파일까지 풀어서 봅니다."],
   ["컨테이너 이미지", "이미지가 있는 서버에서", "docker save -o app.tar 이미지:태그",
     "OS 패키지와 이미지 안의 라이브러리를 읽습니다. podman save도 같은 형식입니다."],
 ];
@@ -75,7 +75,7 @@ async function sniffKind(file: File): Promise<Kind> {
   } catch { return byName; }
 }
 
-const baseName = (file: string) => file.replace(/\.(tar\.gz|tgz|tar|zip)$/i, "").slice(0, 200);
+const baseName = (file: string) => file.replace(/\.(tar\.(gz|bz2|xz|zst)|tgz|tbz2|txz|tar|zip|7z|msi|cab|rpm|deb|jar|war|ear|exe|crx|nupkg|whl|asar)$/i, "").slice(0, 200);
 /** "app-1.4.2" → ["app", "1.4.2"]. A version in the target name makes every release a new target, whose findings then never close. */
 const splitVersion = (s: string): [string, string] => {
   const m = /^(.+?)[-_@:]((?:v?\d+(?:\.\d+)+(?:[-.+_][0-9A-Za-z]+)*)|v?\d+)$/.exec(s);
@@ -182,6 +182,7 @@ function ScanRun({ run, onCancelUpload, onAgain, onEdit }: { run: Run; onCancelU
                 {s.diff.previous_scan_id != null && <> 이전 스캔보다 새로 발견 <b className="num">{fmtNumber(s.diff.new)}</b>건, 사라짐 <b className="num">{fmtNumber(s.diff.fixed)}</b>건입니다.</>}</span>
             </p>
             {warnings.map((w) => <div key={w} className="alert alert-warn" style={{ margin: 0 }}><Icon name="alert" /><span>{w}</span></div>)}
+            {s.summary.notes?.map((n) => <div key={n} className="alert alert-info" style={{ margin: 0 }}><Icon name="info" /><span>{n}</span></div>)}
             <ul className="sev-tiles scan-tiles">
               {SEVERITIES.map((sev) => {
                 const n = s.summary[sev.toLowerCase() as keyof Counts] ?? 0;
@@ -434,7 +435,7 @@ function UploadTab({ projects, loaded }: { projects: Project[]; loaded: boolean 
           onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={drop}>
           {multi ? <><Icon name="fileText" size={20} /><span><strong>파일 {batch.length}개</strong> <span className="muted num">{fmtSize(batch.reduce((n, b) => n + b.file.size, 0))}</span></span><span className="dropzone-change">더 추가</span></>
             : file ? <><Icon name="fileText" size={20} /><span><strong>{file.name}</strong> <span className="muted num">{fmtSize(file.size)}</span></span><span className="dropzone-change">바꾸기</span></>
-            : <><strong>파일을 여기에 끌어다 놓거나 눌러서 고르세요</strong><span className="muted">프로젝트 폴더를 압축한 zip·tar·tar.gz 또는 docker save로 만든 이미지 tar{maxMB ? ` · 최대 ${fmtLimit(maxMB)}` : ""}</span>
+            : <><strong>파일을 여기에 끌어다 놓거나 눌러서 고르세요</strong><span className="muted">압축 파일(zip·tar.gz·7z 등), 설치 파일(msi·rpm·deb), JAR·실행 파일 또는 docker save로 만든 이미지 tar{maxMB ? ` · 최대 ${fmtLimit(maxMB)}` : ""}</span>
                 <span className="muted">여러 개를 한 번에 고르면 파일마다 따로 검사합니다</span></>}
           <input ref={input} type="file" multiple hidden aria-hidden="true" tabIndex={-1} onChange={(e) => void pick(e.target.files)} />
         </div>

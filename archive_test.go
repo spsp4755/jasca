@@ -7,11 +7,18 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
+	"github.com/ulikunitz/xz"
 )
 
 type arEnt struct {
@@ -74,6 +81,13 @@ func mkZip(t *testing.T, ents ...arEnt) []byte {
 // runExtract writes archive bytes to a file and extracts them into <tmp>/root/src. It returns the src dir.
 func runExtract(t *testing.T, ar []byte, maxBytes int64) (string, error) {
 	t.Helper()
+	src, _, err := runExtractAs(t, "upload", ar, maxBytes)
+	return src, err
+}
+
+// runExtractAs is runExtract for an upload the user named name.
+func runExtractAs(t *testing.T, name string, ar []byte, maxBytes int64) (string, unpacked, error) {
+	t.Helper()
 	root := filepath.Join(t.TempDir(), "root")
 	os.MkdirAll(root, 0o755)
 	in := filepath.Join(root, "upload")
@@ -81,7 +95,36 @@ func runExtract(t *testing.T, ar []byte, maxBytes int64) (string, error) {
 		t.Fatal(err)
 	}
 	src := filepath.Join(root, "src")
-	return src, extractArchive(context.Background(), in, src, maxBytes)
+	u, err := extractArchive(context.Background(), in, name, src, maxBytes)
+	return src, u, err
+}
+
+func fixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "archives", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// tree lists the regular files under dir as "path" → content.
+func tree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	m := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		r, _ := filepath.Rel(dir, p)
+		m[filepath.ToSlash(r)] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
 }
 
 func wantArchiveErr(t *testing.T, err error) {
@@ -230,91 +273,243 @@ func TestExtractFormatsAndModes(t *testing.T) {
 			}
 		})
 	}
-	_, err := runExtract(t, []byte("\x89PNG\r\n\x1a\nnot an archive at all"), 1<<20)
-	wantArchiveErr(t, err)
 }
 
-// synthZip builds a bogus local header, n minimal central-directory records and an end record that declares
-// declared entries. zip64 puts the counts in a zip64 end record instead.
-func synthZip(n int, declared uint64, zip64 bool) []byte {
-	le := binary.LittleEndian
-	b := append([]byte("PK\x03\x04"), make([]byte, 26)...)
-	cdStart := len(b)
-	for range n {
-		h := make([]byte, 46)
-		le.PutUint32(h, 0x02014b50)
-		le.PutUint16(h[28:], 1)
-		b = append(append(b, h...), 'a')
-	}
-	cdSize := len(b) - cdStart
-	end := make([]byte, 22)
-	le.PutUint32(end, 0x06054b50)
-	if zip64 {
-		pos := len(b)
-		r := make([]byte, 56)
-		le.PutUint32(r, 0x06064b50)
-		le.PutUint64(r[4:], 44)
-		le.PutUint64(r[24:], declared)
-		le.PutUint64(r[32:], declared)
-		le.PutUint64(r[40:], uint64(cdSize))
-		le.PutUint64(r[48:], uint64(cdStart))
-		loc := make([]byte, 20)
-		le.PutUint32(loc, 0x07064b50)
-		le.PutUint64(loc[8:], uint64(pos))
-		le.PutUint32(loc[16:], 1)
-		b = append(append(b, r...), loc...)
-		le.PutUint16(end[8:], 0xFFFF)
-		le.PutUint16(end[10:], 0xFFFF)
-		le.PutUint32(end[12:], 0xFFFFFFFF)
-		le.PutUint32(end[16:], 0xFFFFFFFF)
-	} else {
-		le.PutUint16(end[8:], uint16(declared))
-		le.PutUint16(end[10:], uint16(declared))
-		le.PutUint32(end[12:], uint32(cdSize))
-		le.PutUint32(end[16:], uint32(cdStart))
-	}
-	return append(b, end...)
-}
-
-// TestZipEntryCapBeforeParse: the entry cap is enforced from the end record and a streaming walk of the central
-// directory, before zip.NewReader would load every record into memory. (zip.NewReader itself would report these
-// bogus archives as corrupt, so errArchiveMany proves the pre-check fired.)
-func TestZipEntryCapBeforeParse(t *testing.T) {
-	old := maxExtractEntries
-	maxExtractEntries = 5
-	t.Cleanup(func() { maxExtractEntries = old })
-	for name, c := range map[string]struct {
-		ar   []byte
-		many bool
-	}{
-		"declared over cap":     {synthZip(7, 7, false), true},
-		"count lies (mod 2^16)": {synthZip(7, 1, false), true},
-		"zip64 declared":        {synthZip(7, 7, true), true},
-		"zip64 count lies":      {synthZip(7, 1, true), true},
-		"under cap":             {synthZip(3, 3, false), false},
-		"zip64 under cap":       {synthZip(3, 3, true), false},
+// The demo tree every fixture in testdata/archives holds (see its README): one file, one executable.
+func TestExtractMoreFormats(t *testing.T) {
+	demo := []arEnt{{name: "usr/share/demo/readme.txt", body: "demo\n"}, {name: "usr/bin/demo", body: "#!/bin/sh\necho demo\n", mode: 0o755}}
+	plainTar := mkTarGz(t, false, demo...)
+	var xzb, zstb bytes.Buffer
+	xw, _ := xz.NewWriter(&xzb)
+	xw.Write(plainTar)
+	xw.Close()
+	zw, _ := zstd.NewWriter(&zstb)
+	zw.Write(plainTar)
+	zw.Close()
+	for name, ar := range map[string][]byte{
+		"tar.xz": xzb.Bytes(), "tar.zst": zstb.Bytes(), "tar.bz2": fixture(t, "demo.tar.bz2"), "7z": fixture(t, "demo.7z"),
+		"deb": fixture(t, "demo.deb"), "rpm": fixture(t, "demo.rpm"), "rpm zstd": fixture(t, "demo-zstd.rpm"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := runExtract(t, c.ar, 1<<20)
-			if c.many != (err == errArchiveMany) {
-				t.Fatalf("got %v", err)
+			src, u, err := runExtractAs(t, "demo."+name, ar, 1<<20)
+			if err != nil || u.files != 2 {
+				t.Fatalf("%v %+v", err, u)
+			}
+			if got := tree(t, src); got["usr/share/demo/readme.txt"] != "demo\n" || got["usr/bin/demo"] != "#!/bin/sh\necho demo\n" || len(got) != 2 {
+				t.Fatalf("files: %q", got)
+			}
+			for f, want := range map[string]os.FileMode{"usr/bin/demo": 0o755, "usr/share/demo/readme.txt": 0o644} {
+				if fi, _ := os.Stat(filepath.Join(src, f)); fi.Mode() != want {
+					t.Errorf("%s: mode %v", f, fi.Mode())
+				}
 			}
 		})
 	}
-	// real archives written by Go pass: a small one, and one with 70000 entries (Go writes zip64 end records then)
-	maxExtractEntries = old
-	var ents []arEnt
-	for i := range 70000 {
-		ents = append(ents, arEnt{name: fmt.Sprintf("d/%d", i)})
-	}
-	for _, ar := range [][]byte{mkZip(t, arEnt{name: "a", body: "x"}), mkZip(t, ents...)} {
-		if err := zipPrecheck(bytes.NewReader(ar), int64(len(ar))); err != nil {
-			t.Fatalf("%d bytes: %v", len(ar), err)
+	// a budget and a path check that every format goes through
+	for _, f := range []string{"demo.7z", "demo.deb", "demo.rpm"} {
+		if _, _, err := runExtractAs(t, f, fixture(t, f), 10); err != errArchiveBomb {
+			t.Errorf("%s over the budget: %v", f, err)
 		}
 	}
-	maxExtractEntries = 69999
-	big := mkZip(t, ents...)
-	if err := zipPrecheck(bytes.NewReader(big), int64(len(big))); err != errArchiveMany {
-		t.Fatalf("real zip64 over cap: %v", err)
+	for name, f := range map[string]string{"data encrypted": "demo-enc.7z", "names encrypted": "demo-enc-names.7z"} {
+		if _, _, err := runExtractAs(t, f, fixture(t, f), 1<<20); err != errArchiveEncrypted {
+			t.Errorf("7z, %s: %v", name, err)
+		}
+	}
+	zb := &bytes.Buffer{}
+	zipw := zip.NewWriter(zb)
+	w, _ := zipw.CreateHeader(&zip.FileHeader{Name: "secret.txt", Flags: 1})
+	w.Write([]byte("x"))
+	zipw.Close()
+	if _, err := runExtract(t, zb.Bytes(), 1<<20); err != errArchiveEncrypted {
+		t.Errorf("encrypted zip: %v", err)
+	}
+	// a damaged compressed stream is damaged, not a file to scan as it is
+	if _, err := runExtract(t, fixture(t, "demo.tar.bz2")[:100], 1<<20); err != errArchiveCorrupt {
+		t.Errorf("truncated tar.bz2: %v", err)
+	}
+}
+
+// Windows installers and cabinets (the fixtures of internal/msi, whose own tests compare every byte).
+func TestExtractInstaller(t *testing.T) {
+	read := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join("internal", "msi", "testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for name, want := range map[string]string{"lzx.cab": "sub/nested.txt", "mszip.cab": "sub/nested.txt", "stored.cab": "sub/nested.txt", "fixture.msi": "Fixture/text.txt"} {
+		src, u, err := runExtractAs(t, name, read(name), 8<<20)
+		if got := tree(t, src); err != nil || u.files < 2 || got[want] == "" {
+			t.Errorf("%s: %v %+v, files %v", name, err, u, slices.Sorted(maps.Keys(got)))
+		}
+		if _, _, err := runExtractAs(t, name, read(name), 100); err != errArchiveBomb {
+			t.Errorf("%s over the budget: %v", name, err)
+		}
+	}
+	msi := read("fixture.msi")
+	if _, _, err := runExtractAs(t, "setup.msi", msi[:len(msi)/2], 8<<20); err != errArchiveCorrupt {
+		t.Errorf("half an installer: %v", err)
+	}
+	// a compound file that is no installer (an old Word or Excel file) is a file like any other
+	doc := fixture(t, "empty.cfb")
+	src, u, err := runExtractAs(t, "report.doc", doc, 8<<20)
+	if got := tree(t, src); u.files != 1 || got["report.doc"] != string(doc) {
+		t.Errorf("a compound file that is no installer: %v %+v", err, u)
+	}
+}
+
+// mkCpio builds a "new ASCII" cpio archive of regular files.
+func mkCpio(ents ...arEnt) []byte {
+	var b bytes.Buffer
+	for _, e := range append(ents, arEnt{name: "TRAILER!!!"}) {
+		fmt.Fprintf(&b, "070701%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%s\x00", 1, 0o100644, 0, 0, 1, 0, len(e.body), 0, 0, 0, 0, len(e.name)+1, 0, e.name)
+		b.Write(make([]byte, (4-b.Len()%4)%4))
+		b.WriteString(e.body)
+		b.Write(make([]byte, (4-b.Len()%4)%4))
+	}
+	return b.Bytes()
+}
+
+// mkAsar builds an Electron app archive from "dir/file" → content.
+func mkAsar(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	type node map[string]any
+	root, data := node{"files": node{}}, ""
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		dir := root["files"].(node)
+		parts := strings.Split(name, "/")
+		for _, d := range parts[:len(parts)-1] {
+			if dir[d] == nil {
+				dir[d] = node{"files": node{}}
+			}
+			dir = dir[d].(node)["files"].(node)
+		}
+		dir[parts[len(parts)-1]] = node{"size": len(files[name]), "offset": fmt.Sprint(len(data))}
+		data += files[name]
+	}
+	root["files"].(node)["native.node"] = node{"size": 9, "unpacked": true}
+	root["files"].(node)["link"] = node{"link": "a.txt"}
+	js, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad := (4 - len(js)%4) % 4
+	h := make([]byte, 16)
+	le := binary.LittleEndian
+	le.PutUint32(h, 4)
+	le.PutUint32(h[4:], uint32(8+len(js)+pad))
+	le.PutUint32(h[8:], uint32(4+len(js)+pad))
+	le.PutUint32(h[12:], uint32(len(js)))
+	return append(append(append(h, js...), make([]byte, pad)...), data...)
+}
+
+func TestExtractCpioAndAsar(t *testing.T) {
+	src, err := runExtract(t, mkCpio(arEnt{name: "./etc/app.conf", body: "k=v"}, arEnt{name: "/opt/app/run", body: "go"}), 1<<20)
+	if got := tree(t, src); err != nil || got["etc/app.conf"] != "k=v" || got["opt/app/run"] != "go" {
+		t.Fatalf("cpio: %v %q", err, got)
+	}
+	if _, err := runExtract(t, mkCpio(arEnt{name: "../evil", body: "x"}), 1<<20); err != errArchivePath {
+		t.Fatalf("cpio with ..: %v", err)
+	}
+	asar := mkAsar(t, map[string]string{"package.json": `{"name":"app"}`, "node_modules/lodash/package.json": `{"name":"lodash","version":"4.17.15"}`})
+	src, u, err := runExtractAs(t, "app.asar", asar, 1<<20)
+	if got := tree(t, src); err != nil || u.files != 2 || got["node_modules/lodash/package.json"] != `{"name":"lodash","version":"4.17.15"}` || got["package.json"] != `{"name":"app"}` {
+		t.Fatalf("asar: %v %+v %q", err, u, got)
+	}
+	if _, _, err := runExtractAs(t, "app.asar", mkAsar(t, map[string]string{"../evil": "x"}), 1<<20); err != errArchivePath {
+		t.Fatalf("asar with ..: %v", err)
+	}
+	if _, _, err := runExtractAs(t, "app.asar", asar[:len(asar)-10], 1<<20); err != errArchiveCorrupt {
+		t.Fatalf("truncated asar: %v", err)
+	}
+}
+
+// A file that is no archive is the one file to scan, under the name it was uploaded with.
+func TestExtractPlainFile(t *testing.T) {
+	for name, want := range map[string]string{"package-lock.json": "package-lock.json", "": "upload", `C:\dl\..\go.sum`: "go.sum", "../../evil": "evil", "..": "upload"} {
+		src, u, err := runExtractAs(t, name, []byte("\x89PNG\r\n\x1a\nnot an archive at all"), 1<<20)
+		if got := tree(t, src); err != nil || u.files != 1 || len(got) != 1 || got[want] == "" {
+			t.Errorf("%q: %v %+v %q", name, err, u, got)
+		}
+	}
+	if _, _, err := runExtractAs(t, "big.bin", make([]byte, 2<<20), 1<<20); err != errArchiveBomb {
+		t.Fatalf("a plain file over the budget: %v", err)
+	}
+	// an ELF binary is executable whatever its archive says: Trivy reads only executables as Go binaries
+	src, err := runExtract(t, mkZip(t, arEnt{name: "bin/tool", body: "\x7fELF\x02\x01"}, arEnt{name: "bin/notes", body: "ELF"}), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for f, want := range map[string]os.FileMode{"bin/tool": 0o755, "bin/notes": 0o644} {
+		if fi, _ := os.Stat(filepath.Join(src, f)); fi.Mode() != want {
+			t.Errorf("%s: mode %v", f, fi.Mode())
+		}
+	}
+	// a library JAR on its own stays a JAR; one that carries JARs is unpacked as before
+	lib := mkZip(t, arEnt{name: "META-INF/MANIFEST.MF", body: "m"}, arEnt{name: "org/a/A.class", body: "c"})
+	src, u, err := runExtractAs(t, "lib-1.0.jar", lib, 1<<20)
+	if got := tree(t, src); err != nil || u.jars != 1 || len(got) != 1 || got["lib-1.0.jar"] != string(lib) {
+		t.Fatalf("library jar: %v %+v", err, u)
+	}
+	src, u, err = runExtractAs(t, "app.war", mkZip(t, arEnt{name: "WEB-INF/lib/a.jar", body: string(lib)}, arEnt{name: "index.html", body: "x"}), 1<<20)
+	if got := tree(t, src); err != nil || u.jars != 1 || len(got) != 2 || got["WEB-INF/lib/a.jar"] != string(lib) {
+		t.Fatalf("war: %v %+v %q", err, u, got)
+	}
+}
+
+// Archives inside an upload are opened beside themselves; what cannot be opened is counted, not fatal.
+func TestExtractNested(t *testing.T) {
+	inner := mkTarGz(t, true, arEnt{name: "go.mod", body: "module x"})
+	jar := mkZip(t, arEnt{name: "A.class", body: "c"})
+	sfx := append([]byte("MZ this program cannot be run in DOS mode"), mkZip(t, arEnt{name: "payload/package-lock.json", body: "{}"})...)
+	deep := mkZip(t, arEnt{name: "d4.txt", body: "4"})
+	for i := 3; i >= 1; i-- {
+		deep = mkZip(t, arEnt{name: fmt.Sprintf("l%d.zip", i), body: string(deep)})
+	}
+	src, u, err := runExtractAs(t, "bundle.zip", mkZip(t,
+		arEnt{name: "dist/src.tar.gz", body: string(inner)},
+		arEnt{name: "lib/a.jar", body: string(jar)},
+		arEnt{name: "docs/guide.docx", body: string(jar)},
+		arEnt{name: "setup.exe", body: string(sfx)},
+		arEnt{name: "plain.exe", body: "MZ just a program"},
+		arEnt{name: "notes.txt.gz", body: string(gz([]byte("notes")))},
+		arEnt{name: "broken.zip", body: string(jar[:len(jar)-8])},
+		arEnt{name: "locked.7z", body: string(fixture(t, "demo-enc.7z"))},
+		arEnt{name: "l0.zip", body: string(deep)},
+	), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := tree(t, src)
+	for f, want := range map[string]string{
+		"dist/src.tar.gz!/go.mod":                "module x",
+		"dist/src.tar.gz":                        string(inner), // the archive itself stays
+		"setup.exe!/payload/package-lock.json":   "{}",
+		"setup.exe":                              string(sfx),
+		"lib/a.jar":                              string(jar),
+		"l0.zip!/l1.zip!/l2.zip!/l3.zip":         string(mkZip(t, arEnt{name: "d4.txt", body: "4"})),
+		"plain.exe":                              "MZ just a program",
+		"usr/bin/demo":                           "", // nothing of the locked archive
+		"lib/a.jar!/A.class":                     "",
+		"docs/guide.docx!/A.class":               "",
+		"notes.txt.gz!/notes.txt":                "",
+		"l0.zip!/l1.zip!/l2.zip!/l3.zip!/d4.txt": "", // deeper than nestDepth
+		"broken.zip!/A.class":                    "",
+	} {
+		if got[f] != want {
+			t.Errorf("%s: %q", f, got[f])
+		}
+	}
+	if u.skipped != 2 || u.jars != 1 {
+		t.Errorf("skipped (broken.zip, locked.7z) and jars: %+v", u)
+	}
+	// an archive inside that would blow the budget is left closed, and what it used is given back
+	bomb := mkZip(t, arEnt{name: "zeros.bin", body: string(make([]byte, 900<<10))})
+	src, u, err = runExtractAs(t, "bundle.zip", mkZip(t, arEnt{name: "a.zip", body: string(bomb)}, arEnt{name: "b.zip", body: string(bomb)},
+		arEnt{name: "c.zip", body: string(mkZip(t, arEnt{name: "ok.txt", body: "ok"}))}), 1<<20)
+	if got := tree(t, src); err != nil || u.skipped != 1 || got["c.zip!/ok.txt"] != "ok" || len(got) != 5 {
+		t.Fatalf("budget inside: %v %+v %d files", err, u, len(got))
 	}
 }

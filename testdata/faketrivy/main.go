@@ -2,11 +2,12 @@
 //
 //	FAKETRIVY_OUT        file printed as the report for fs, rootfs, image and sbom
 //	FAKETRIVY_OUT_ROOTFS file printed as the report for rootfs instead
+//	FAKETRIVY_OUT_SBOM   file printed as the report for sbom instead
 //	FAKETRIVY_LOG        each call appends "<kind> <input> [files=...]" (fs and rootfs list the files they were given)
 //	FAKETRIVY_WAIT_CALL  on this call number (1-based, counted in the log) wait for FAKETRIVY_WAIT_FILE to exist
 //	FAKETRIVY_FAIL       exit 2 with this text on stderr
 //	FAKETRIVY_NEED_JAVA  fail like Trivy 0.76.1 at a JAR without a Java DB, unless Java archives are skipped
-//	FAKETRIVY_ARGS       file that gets the last call's arguments, one per line
+//	FAKETRIVY_ARGS       file that gets the last call's arguments, one per line; <file>.<kind> gets the last of that kind
 package main
 
 import (
@@ -58,6 +59,7 @@ func main() {
 	}
 	if p := os.Getenv("FAKETRIVY_ARGS"); p != "" {
 		os.WriteFile(p, []byte(strings.Join(args, "\n")), 0o644)
+		os.WriteFile(p+"."+kind, []byte(strings.Join(args, "\n")), 0o644)
 	}
 	if msg := os.Getenv("FAKETRIVY_FAIL"); msg != "" {
 		fmt.Fprintln(os.Stderr, "fake failure: "+msg)
@@ -68,7 +70,7 @@ func main() {
 		os.Exit(1)
 	}
 	out := os.Getenv("FAKETRIVY_OUT")
-	if p := os.Getenv("FAKETRIVY_OUT_ROOTFS"); p != "" && kind == "rootfs" {
+	if p := os.Getenv("FAKETRIVY_OUT_" + strings.ToUpper(kind)); p != "" && (kind == "rootfs" || kind == "sbom") {
 		out = p
 	}
 	b, err := os.ReadFile(out)

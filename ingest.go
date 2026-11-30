@@ -26,6 +26,7 @@ type ingestInput struct {
 	UserID, TokenID                     *int64
 	ScanID                              *int64   // pre-created queued scan for server scan jobs: finished instead of inserted
 	Warnings                            []string // what the scan could not examine, in Korean (summary.warnings)
+	Notes                               []string // how the scan came by its result, in Korean (summary.notes)
 	NotJudged                           string   // set: the policy fails with this reason whatever the counts are
 }
 
@@ -167,6 +168,9 @@ func (s *server) ingest(ctx context.Context, in ingestInput) (*ingestResult, err
 		stored["packages"] = len(rep.Packages) // how much was examined: a clean result of 0 packages is no result
 		if len(in.Warnings) > 0 {
 			stored["warnings"] = in.Warnings
+		}
+		if len(in.Notes) > 0 {
+			stored["notes"] = in.Notes
 		}
 		if rep.OS != nil { // the recheck task rebuilds the OS component from this
 			stored["os"] = map[string]string{"family": rep.OS.Family, "name": rep.OS.Name}

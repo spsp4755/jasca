@@ -445,7 +445,7 @@ func TestReport(t *testing.T) {
 	main := []byte(`{"SchemaVersion": 2, "Trivy": {"Version": "0.76.1"}, "ArtifactName": "data/work/7/src", "ArtifactType": "filesystem",
 		"Results": [{"Target": "package-lock.json", "Class": "lang-pkgs", "Type": "npm"}]}`)
 	extra := []byte(`{"SchemaVersion": 2, "ArtifactName": "data/work/7/jars", "Results": [{"Target": "Java", "Class": "lang-pkgs", "Type": "jar"}]}`)
-	out, err := Report(main, extra, `web "app"`)
+	out, err := Report(main, `web "app"`, extra)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,11 +470,11 @@ func TestReport(t *testing.T) {
 		t.Fatalf("head: %.120s", out)
 	}
 	// a report without results (nothing recognised) keeps none, and a nil extra adds nothing
-	out, err = Report([]byte(`{"SchemaVersion":2,"ArtifactName":"x"}`), nil, "t")
+	out, err = Report([]byte(`{"SchemaVersion":2,"ArtifactName":"x"}`), "t", nil)
 	if err != nil || bytes.Contains(out, []byte("Results")) || !bytes.Contains(out, []byte(`"ArtifactName": "t"`)) {
 		t.Fatalf("%v %s", err, out)
 	}
-	if _, err := Report([]byte(`not json`), nil, "t"); err == nil {
+	if _, err := Report([]byte(`not json`), "t"); err == nil {
 		t.Fatal("garbage accepted")
 	}
 }

@@ -21,7 +21,7 @@ L.run(async () => {
   await page.getByLabel("비밀번호").fill(L.ADMIN);
   await page.getByRole("button", { name: "로그인" }).click();
   await page.locator(".sidebar").waitFor();
-  L.ok(await page.getByRole("link", { name: "관리" }).isVisible(), "local admin signed in, 관리 in the sidebar");
+  L.ok(await page.getByRole("link", { name: "관리", exact: true }).isVisible(), "local admin signed in, 관리 in the sidebar");
   L.ok(await page.getByText("공용 관리자 계정(admin)으로 접속 중입니다").isVisible() && await page.getByText("다른 곳에서도 접속 중").count() === 0,
     "the shared admin account is told it is shared; a first sign-in has no multi-login warning");
 
@@ -71,11 +71,11 @@ L.run(async () => {
 
   // SSO sign-in as kim: the login page now offers Keycloak
   const kim = await L.sso(browser, "kim");
-  L.ok(await kim.page.getByRole("link", { name: "관리" }).isVisible(), "kim (jasca-security) signed in through Keycloak and sees 관리");
+  L.ok(await kim.page.getByRole("link", { name: "관리", exact: true }).isVisible(), "kim (jasca-security) signed in through Keycloak and sees 관리");
   const kimMe = await kim.api.get("/me");
   L.ok(kimMe.system_role === "security", "kim's system role comes from the jasca-security client role");
   const lee = await L.sso(browser, "lee");
-  L.ok(!(await lee.page.getByRole("link", { name: "관리" }).count()), "lee (no role) does not see 관리");
+  L.ok(!(await lee.page.getByRole("link", { name: "관리", exact: true }).count()), "lee (no role) does not see 관리");
   L.ok((await lee.api.get("/me")).system_role === "", "lee is a plain user");
   const park = await L.sso(browser, "park");
   L.ok((await park.api.get("/me")).system_role === "", "park is a plain user");
