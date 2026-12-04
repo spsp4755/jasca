@@ -81,6 +81,12 @@ L.run(async () => {
   const jar = await scanFile("with-jar", pack("with-jar", [["package-lock.json", lock], ["lib/app.jar", "PK"], ["build/app.war", "PK"]]));
   L.ok(jar.status === "done" && jar.summary.packages === 1 && jar.summary.warnings?.length === 1 && /JAR\/WAR\/EAR 파일 2개는 검사하지 않았습니다/.test(jar.summary.warnings[0]),
     "Java archives without a Java DB: the rest is scanned and the result says 2 files were not examined");
+  const setup = await scanFile("win-setup", path.join(__dirname, "..", "testdata", "archives", "dotnet-setup.exe"));
+  L.ok(setup.status === "done" && setup.summary.packages === 1 && setup.summary.open >= 1 && !setup.summary.warnings?.length &&
+    /구성 요소 1개를 알아냈습니다\(\.NET 라이브러리의 버전 정보\)/.test(setup.summary.notes?.[0]), "a setup program: the DLL it carries as a resource is named as its NuGet package and checked");
+  await page.goto(`${L.BASE}/scans/${setup.id}`);
+  await page.getByText("Newtonsoft.Json", { exact: true }).first().waitFor();
+  L.ok(await page.getByText(/\.NET 라이브러리의 버전 정보/).count() === 1, "its scan page names the finding's package and how it was found");
   const img = await scanFile("image-as-source", pack("image-as-source", [["blobs/sha256/aa", "layer"], ["index.json", "{}"], ["oci-layout", "{}"]]));
   L.ok(img.status === "failed" && /파일 종류를 '컨테이너 이미지'로 골라/.test(img.error), "an image layout uploaded as source fails with what to do: " + img.error);
 

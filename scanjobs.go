@@ -308,12 +308,12 @@ const (
 	warnJavaImage = "Java DB가 설치되지 않아 이미지 안의 JAR/WAR/EAR 파일은 검사하지 않았습니다. 관리자가 관리 → Trivy DB에서 javadb.tar.gz를 올린 뒤 다시 스캔하세요."
 	warnNested    = "안에 든 압축 파일 %d개는 풀지 못해 검사에서 빠졌습니다(손상, 암호, 용량 초과)."
 	// not something left out, but how the list was made (summary.notes)
-	noteIdentified = "실행 파일과 스크립트에 남은 표시로 구성 요소 %d개를 알아냈습니다(Rust 라이브러리의 소스 경로, JavaScript 라이브러리의 머리말). Trivy가 직접 읽은 목록이 아니어서, 표시가 남지 않은 구성 요소는 빠져 있을 수 있습니다."
+	noteIdentified = "실행 파일과 스크립트에 남은 표시로 구성 요소 %d개를 알아냈습니다(%s). Trivy가 직접 읽은 목록이 아니어서, 표시가 남지 않은 구성 요소는 빠져 있을 수 있습니다."
 	// what Trivy tells a component by; everything else is opaque to it
 	readable         = "읽을 수 있는 것은 패키지 목록(package-lock.json, go.mod, pom.xml, requirements.txt 등), 설치된 패키지(node_modules, Python 패키지, JAR/WAR/EAR), Go 실행 파일, SBOM입니다."
 	warnNothing      = "검사할 수 있는 패키지나 설정 파일을 찾지 못했습니다. " + readable + " 파일 종류가 맞는지 확인하세요."
-	warnNothingFiles = "파일 %d개를 확인했지만 구성 요소를 알려 주는 정보가 없어 취약점을 검사하지 못했습니다. " + readable + " 그 밖의 실행 파일(exe, dll)과 하나로 합친 JavaScript는 안에 든 라이브러리를 알 수 없습니다."
-	warnSetupExe     = " exe 설치 프로그램은 풀 수 없습니다. 설치한 폴더를 zip으로 묶어 올리면 그 안의 파일을 검사합니다."
+	warnNothingFiles = "파일 %d개를 확인했지만 구성 요소를 알려 주는 정보가 없어 취약점을 검사하지 못했습니다. " + readable + " C/C++로 만든 실행 파일(exe, dll)과 머리말이 지워진 JavaScript는 안에 든 라이브러리를 알 수 없습니다."
+	warnSetupExe     = " 설치 프로그램이라면 풀 수 없는 형식(Inno Setup, 압축된 NSIS, 내려받기만 하는 설치기 등)입니다. 설치한 폴더를 zip으로 묶어 올리면 그 안의 파일을 검사합니다."
 	notJudgedNothing = "검사한 패키지나 설정 파일이 없어 정책을 통과로 판정하지 않았습니다."
 )
 
@@ -478,7 +478,7 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 			if err := more(iout, func(r *formats.Report) map[string]bool { rep.Merge(r); return nil }); err != nil {
 				return err
 			}
-			notes = append(notes, fmt.Sprintf(noteIdentified, len(found)))
+			notes = append(notes, fmt.Sprintf(noteIdentified, len(found), identifiedBy(found)))
 		}
 	}
 	if raw != nil { // one report for every pass, named after the target instead of the work directory

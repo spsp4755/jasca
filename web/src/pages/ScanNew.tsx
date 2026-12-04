@@ -27,7 +27,7 @@ const KIND_TEXT: Record<Kind, [string, string]> = {
 // how to make each kind of file: [title, where to run it, command, what gets read]
 const PREP: [string, string, string, string][] = [
   ["소스 코드·패키지", "프로젝트 폴더 안에서", "tar czf ../app.tar.gz --exclude=.git .",
-    "패키지 목록(package-lock.json, go.mod, pom.xml, requirements.txt 등), 설치된 패키지(node_modules, Python 패키지, JAR·WAR), Go 실행 파일을 읽습니다. 폴더를 묶은 zip·7z, 설치 파일(msi, rpm, deb), JAR 하나도 그대로 올릴 수 있고, 안에 든 압축 파일까지 풀어서 봅니다."],
+    "패키지 목록(package-lock.json, go.mod, pom.xml, requirements.txt 등), 설치된 패키지(node_modules, Python 패키지, JAR·WAR), Go 실행 파일을 읽습니다. 폴더를 묶은 zip·7z, 설치 파일(msi, rpm, deb), JAR 하나, exe 설치 프로그램과 PyInstaller 실행 파일도 그대로 올릴 수 있고, 안에 든 파일까지 풀어서 봅니다."],
   ["컨테이너 이미지", "이미지가 있는 서버에서", "docker save -o app.tar 이미지:태그",
     "OS 패키지와 이미지 안의 라이브러리를 읽습니다. podman save도 같은 형식입니다."],
 ];

@@ -6,11 +6,15 @@ import (
 	"bufio"
 	"bytes"
 	"compress/bzip2"
+	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path"
@@ -138,12 +142,17 @@ func (x *extractor) unpack(file, name string) error {
 	switch {
 	case has("PK\x03\x04") || has("PK\x05\x06"):
 		return x.zip(f, size, name)
+	case has("\x7fELF") && x.inner: // a PyInstaller program for Linux keeps its archive at its end
+		return x.pyinstaller(f, 0, size)
 	case has("MZ") || has("Cr24"): // a self-extracting zip, a Chrome extension: a zip behind other bytes
 		if !x.inner { // an executable is also scanned as one, so it is kept as a file and opened by nested
 			return errNotArchive
 		}
 		if err := x.zip(f, size, name); err != errArchiveCorrupt {
 			return err
+		}
+		if has("MZ") {
+			return x.carried(f, size)
 		}
 		return errNotArchive
 	case has("7z\xbc\xaf\x27\x1c"):
@@ -765,6 +774,216 @@ func zipPrecheck(r io.ReaderAt, size int64) error {
 				break
 			}
 		}
+	}
+	return nil
+}
+
+// carried writes out the files a Windows executable carries, or returns errNotArchive: the embedded resources of a
+// .NET assembly (a setup program that holds its files as resources; Costura's ".compressed" DLLs), Win32 resources
+// (a Squirrel installer's package), and a 7z or cabinet appended after the image or stored inside the data appended
+// to it (a 7z self-extractor, a WiX bundle, an installer that stores its package uncompressed). Only what can be
+// scanned further is written: executables and archives, not icons, strings or text.
+func (x *extractor) carried(f *os.File, size int64) error {
+	p, err := openPE(f, size)
+	if err != nil {
+		return errNotArchive
+	}
+	type payload struct {
+		name string
+		r    io.Reader
+	}
+	var out []payload
+	add := func(name string, r *io.SectionReader) {
+		head := make([]byte, 8)
+		n, _ := r.ReadAt(head, 0)
+		if strings.HasSuffix(strings.ToLower(name), ".compressed") { // Costura.Fody: a deflate stream
+			name = name[:len(name)-len(".compressed")]
+			out = append(out, payload{name, flate.NewReader(r)})
+			return
+		}
+		if ext, ok := carriedExt(head[:n]); ok {
+			if path.Ext(name) == "" {
+				name += ext
+			}
+			out = append(out, payload{name, r})
+		}
+	}
+	if a, err := p.clr(); err == nil && a != nil {
+		for _, r := range a.resources {
+			if err := func() (err error) { defer guard(&err); add(safeName(r.name), p.section(r.rva, r.size)); return nil }(); err != nil {
+				return errNotArchive
+			}
+		}
+	}
+	if res, err := p.resources(); err == nil {
+		for _, r := range res {
+			if r.typ == "ICON" || r.typ == "VERSION" || r.typ == "MANIFEST" || r.size < 64 {
+				continue
+			}
+			func() { defer guard(&err); add(safeName("rsrc-"+r.typ+"-"+r.name), p.section(r.rva, r.size)) }()
+		}
+	}
+	start, end := p.overlay()
+	for _, c := range carve(f, start, end) {
+		add(fmt.Sprintf("appended-%d", c[0]), io.NewSectionReader(f, c[0], c[1]))
+	}
+	if len(out) == 0 {
+		return x.pyinstaller(f, start, end)
+	}
+	for _, c := range out {
+		p, err := x.next(c.name)
+		if err != nil {
+			return err
+		}
+		if err := x.file(p, 0, c.r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// carriedExt: the extension of a payload worth writing out, by its first bytes.
+func carriedExt(head []byte) (string, bool) {
+	for _, m := range []struct{ magic, ext string }{{"MZ", ".exe"}, {"PK\x03\x04", ".zip"}, {"7z\xbc\xaf\x27\x1c", ".7z"},
+		{"MSCF", ".cab"}, {"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ".msi"}, {"\x1f\x8b", ".gz"}, {"\x7fELF", ""}} {
+		if bytes.HasPrefix(head, []byte(m.magic)) {
+			return m.ext, true
+		}
+	}
+	return "", false
+}
+
+// safeName keeps a name read from a file to one path segment.
+func safeName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '/' || r == '\\' || r == ':' || r < ' ' {
+			return '_'
+		}
+		return r
+	}, s)
+	if s == "" || s == "." || s == ".." {
+		return "resource"
+	}
+	return s
+}
+
+// carve finds 7z archives and cabinets in f between start and end, each as its offset and length. Both formats say
+// how long they are; a 7z's start header also carries a CRC, a cabinet's header fixed fields, so a match by chance
+// inside compressed data is not taken.
+func carve(f io.ReaderAt, start, end int64) [][2]int64 {
+	var out [][2]int64
+	const block, keep = 1 << 20, 32
+	buf := make([]byte, block+keep)
+	for pos := start; pos < end && len(out) < 16; {
+		n, _ := f.ReadAt(buf[:min(int64(len(buf)), end-pos)], pos)
+		if n == 0 {
+			break
+		}
+		b := buf[:n]
+		next := pos + int64(max(n-keep, 1))
+		for i := 0; i+32 <= len(b); {
+			j7 := bytes.Index(b[i:], []byte("7z\xbc\xaf\x27\x1c"))
+			jc := bytes.Index(b[i:], []byte("MSCF\x00\x00\x00\x00"))
+			j := j7
+			if j < 0 || (jc >= 0 && jc < j) {
+				j = jc
+			}
+			if j < 0 {
+				break
+			}
+			i += j
+			if i+32 > len(b) {
+				break
+			}
+			h, at := b[i:i+32], pos+int64(i)
+			var length int64
+			if h[0] == '7' {
+				if crc32.ChecksumIEEE(h[12:32]) == binary.LittleEndian.Uint32(h[8:]) {
+					o, s := binary.LittleEndian.Uint64(h[12:]), binary.LittleEndian.Uint64(h[20:])
+					if o < 1<<40 && s < 1<<32 {
+						length = 32 + int64(o) + int64(s)
+					}
+				}
+			} else if h[24] == 3 && h[25] == 1 && binary.LittleEndian.Uint32(h[12:]) == 0 {
+				if c, fo := binary.LittleEndian.Uint32(h[8:]), binary.LittleEndian.Uint32(h[16:]); fo < c {
+					length = int64(c)
+				}
+			}
+			if length > 0 && at+length <= end {
+				out = append(out, [2]int64{at, length})
+				next = at + length
+				break
+			}
+			i++
+		}
+		pos = next
+	}
+	return out
+}
+
+// pyinstaller writes out the files a PyInstaller program carries in the archive appended to it: the shared libraries
+// and the data files, which include the .dist-info folders Trivy reads Python packages from. The modules themselves
+// (the PYZ archive, compiled scripts) are code without names or versions and stay closed.
+func (x *extractor) pyinstaller(f *os.File, start, end int64) error {
+	const magic = "MEI\x0c\x0b\x0a\x0b\x0e"
+	from := max(start, end-64<<10)
+	tail := make([]byte, end-from)
+	if _, err := f.ReadAt(tail, from); err != nil {
+		return errNotArchive
+	}
+	i := bytes.LastIndex(tail, []byte(magic))
+	if i < 0 || len(tail)-i < 24 {
+		return errNotArchive
+	}
+	c, at := tail[i:], from+int64(i)
+	size, tocOff, tocLen := int64(binary.BigEndian.Uint32(c[8:])), int64(binary.BigEndian.Uint32(c[12:])), int64(binary.BigEndian.Uint32(c[16:]))
+	cookie := int64(88) // PyInstaller 2.1 and later: the cookie ends with the Python library's name
+	if len(c) < 88 {
+		cookie = 24
+	}
+	pkg := at + cookie - size
+	if pkg < 0 || tocOff < 0 || tocLen <= 0 || tocLen > 64<<20 || tocOff+tocLen > size {
+		return errNotArchive
+	}
+	toc := make([]byte, tocLen)
+	if _, err := f.ReadAt(toc, pkg+tocOff); err != nil {
+		return errNotArchive
+	}
+	files := 0
+	for len(toc) >= 18 {
+		n := int(binary.BigEndian.Uint32(toc))
+		if n < 18 || n > len(toc) {
+			return errArchiveCorrupt
+		}
+		e := toc[:n]
+		toc = toc[n:]
+		pos, clen, ulen := int64(binary.BigEndian.Uint32(e[4:])), int64(binary.BigEndian.Uint32(e[8:])), int64(binary.BigEndian.Uint32(e[12:]))
+		name, _, _ := bytes.Cut(e[18:], []byte{0})
+		if e[17] != 'b' && e[17] != 'x' { // binaries and data; not options, PYZ, scripts, modules, dependencies
+			continue
+		}
+		if pos+clen > size {
+			return errArchiveCorrupt
+		}
+		var r io.Reader = io.NewSectionReader(f, pkg+pos, clen)
+		if e[16] == 1 {
+			zr, err := zlib.NewReader(r)
+			if err != nil {
+				return errArchiveCorrupt
+			}
+			r = io.LimitReader(zr, ulen)
+		}
+		p, err := x.next(string(name))
+		if err != nil {
+			return err
+		}
+		if err := x.file(p, 0, r); err != nil {
+			return err
+		}
+		files++
+	}
+	if files == 0 {
+		return errNotArchive
 	}
 	return nil
 }
