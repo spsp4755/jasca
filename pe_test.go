@@ -181,6 +181,9 @@ func TestIdentifyWindowsAndElectron(t *testing.T) {
 	write("selfcontained/app.deps.json", []byte("{}"))
 	write("setup.exe", fixture(t, "dotnet-setup.exe")) // an application, not a package
 	write("electron/App.exe", []byte("MZ\x90\x00 ... Mozilla/5.0 Chrome/120.0.6099.291 Electron/28.2.3 Safari/537.36 ... Electron/x"))
+	crate := `registry\src\index.crates.io-1949cf8c6b5b557f\ring-0.17.14\src\lib.rs`
+	write("bin/a.exe", []byte("MZ\x90\x00 "+crate)) // one crate in two executables of one folder: listed for each
+	write("bin/b.exe", []byte("MZ\x90\x00 "+crate))
 	got, err := identify(context.Background(), dir, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -189,12 +192,12 @@ func TestIdentifyWindowsAndElectron(t *testing.T) {
 	for _, p := range got {
 		list = append(list, p.Ecosystem+":"+p.Name+"@"+p.Version+" "+p.Path)
 	}
-	want := []string{"npm:electron@28.2.3 electron/App.exe", "nuget:Newtonsoft.Json@12.0.1 app/Newtonsoft.Json.dll", "nuget:Newtonsoft.Json@12.0.1 plugin/Newtonsoft.Json.dll"}
+	want := []string{"cargo:ring@0.17.14 bin/a.exe", "cargo:ring@0.17.14 bin/b.exe", "npm:electron@28.2.3 electron/App.exe", "nuget:Newtonsoft.Json@12.0.1 app/Newtonsoft.Json.dll", "nuget:Newtonsoft.Json@12.0.1 plugin/Newtonsoft.Json.dll"}
 	slices.Sort(list)
 	if !slices.Equal(list, want) {
 		t.Fatalf("got\n%s\nwant\n%s", strings.Join(list, "\n"), strings.Join(want, "\n"))
 	}
-	if by := identifiedBy(got); by != "Electron 버전, .NET 라이브러리의 버전 정보" {
+	if by := identifiedBy(got); by != "Rust 라이브러리의 소스 경로, Electron 버전, .NET 라이브러리의 버전 정보" {
 		t.Fatalf("identified by %q", by)
 	}
 }

@@ -111,7 +111,10 @@ func identify(ctx context.Context, root string, known map[string]bool) ([]trivy.
 				}
 			}
 			for _, m := range marks {
-				if m.Path, k = rel, path.Dir(rel)+"|"+m.Ecosystem+"|"+m.Name+"|"+m.Version; !seen[k] { // once per folder: the DLLs of one package
+				if m.Path, k = rel, rel; m.Ecosystem == "nuget" {
+					k = path.Dir(rel) // once per folder: the DLLs of one package; a crate in two executables is in both
+				}
+				if k += "|" + m.Ecosystem + "|" + m.Name + "|" + m.Version; !seen[k] {
 					seen[k] = true
 					pkgs = append(pkgs, m)
 				}
