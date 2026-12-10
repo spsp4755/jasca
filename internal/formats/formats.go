@@ -83,6 +83,28 @@ func (r *Report) Merge(o *Report) {
 	maps.Copy(r.Complete, o.Complete)
 }
 
+// Under places r, the report on a file inside a target (a container image in a source archive), at that file: a
+// path inside the image becomes "<file>!/<path>" like the files of any archive in an upload, and what has no path
+// (OS packages) is at the file itself. Findings get their fingerprints when r is merged.
+func (r *Report) Under(file string) {
+	at := func(p string) string {
+		if p == "" {
+			return file
+		}
+		return file + "!/" + strings.TrimPrefix(p, "/")
+	}
+	for i := range r.Packages {
+		r.Packages[i].Path = at(r.Packages[i].Path)
+	}
+	for i := range r.Findings {
+		if f := &r.Findings[i]; f.Kind == "vuln" {
+			f.PkgPath = at(f.PkgPath)
+		} else {
+			f.Location = at(f.Location)
+		}
+	}
+}
+
 // Package is one installed package. SrcName/SrcVersion are the OS source package (Debian/Ubuntu advisories are
 // keyed by it); empty when the report does not say.
 type Package struct{ PURL, Name, Version, Ecosystem, Path, SrcName, SrcVersion string }

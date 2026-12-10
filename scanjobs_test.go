@@ -939,7 +939,8 @@ func TestScanNothingExamined(t *testing.T) {
 }
 
 // A container image uploaded as source would be unpacked into blobs Trivy finds nothing in: refuse it and say what
-// to do. A source tree that merely has a manifest.json or index.json is still source.
+// to do. A source tree that merely has a manifest.json or index.json is still source. An image tar among the files
+// of an upload is not unpacked either: it is scanned as an image.
 func TestImageUploadedAsSource(t *testing.T) {
 	s := testServer(t)
 	_, ck := memberSession(t, s)
@@ -948,29 +949,81 @@ func TestImageUploadedAsSource(t *testing.T) {
 		{name: "manifest.json", body: `[{"Config":"blobs/sha256/24c8","RepoTags":["alpine:3.12"],"Layers":["blobs/sha256/1b7c"]}]`}, {name: "oci-layout", body: `{"imageLayoutVersion":"1.0.0"}`}}
 	legacy := []arEnt{{name: "./abc/layer.tar", body: "layer"}, {name: "./abc.json", body: "{}"}, {name: "./manifest.json", body: `[{"Config":"abc.json","RepoTags":null,"Layers":["abc/layer.tar"]}]`}}
 	for name, c := range map[string]struct {
-		file []byte
-		want string // part of the error; "" = scanned as source
+		file  []byte
+		want  string // part of the error; "" = scanned as source
+		image string // the image inside, which gets a pass of its own where it lies
 	}{
-		"OCI layout tar":           {mkTarGz(t, false, oci...), "'컨테이너 이미지'로 골라"},
-		"docker save tar.gz":       {mkTarGz(t, true, legacy...), "'컨테이너 이미지'로 골라"},
-		"OCI layout without tags":  {mkTarGz(t, false, oci[0], oci[1], oci[3]), "'컨테이너 이미지'로 골라"},
-		"image tar in a zip":       {mkZip(t, arEnt{name: "java-image.tar", body: string(mkTarGz(t, false, oci...))}), "tar 파일을 그대로"},
-		"image tar.gz in a folder": {mkZip(t, arEnt{name: "out/img.tar.gz", body: string(mkTarGz(t, true, legacy...))}), "tar 파일을 그대로"},
-		"web app with manifests":   {mkTarGz(t, true, arEnt{name: "index.json", body: `{"name":"pwa"}`}, arEnt{name: "manifest.json", body: `{"name":"pwa","icons":[]}`}, arEnt{name: "package-lock.json", body: "{}"}), ""},
-		"manifest.json is a list":  {mkZip(t, arEnt{name: "manifest.json", body: `[{"name":"a"}]`}, arEnt{name: "package-lock.json", body: "{}"}), ""},
-		"image tar among sources":  {mkZip(t, arEnt{name: "fixtures/img.tar", body: string(mkTarGz(t, false, oci...))}, arEnt{name: "package-lock.json", body: "{}"}), ""},
-		"one ordinary tar inside":  {mkZip(t, arEnt{name: "src.tar", body: string(mkTarGz(t, false, arEnt{name: "package-lock.json", body: "{}"}))}), ""},
+		"OCI layout tar":              {mkTarGz(t, false, oci...), "'컨테이너 이미지'로 골라", ""},
+		"docker save tar.gz":          {mkTarGz(t, true, legacy...), "'컨테이너 이미지'로 골라", ""},
+		"OCI layout without tags":     {mkTarGz(t, false, oci[0], oci[1], oci[3]), "'컨테이너 이미지'로 골라", ""},
+		"image tar in a zip":          {mkZip(t, arEnt{name: "java-image.tar", body: string(mkTarGz(t, false, oci...))}), "", "java-image.tar"},
+		"image tar.gz in a folder":    {mkZip(t, arEnt{name: "out/img.tar.gz", body: string(mkTarGz(t, true, legacy...))}), "", "out/img.tar.gz"},
+		"web app with manifests":      {mkTarGz(t, true, arEnt{name: "index.json", body: `{"name":"pwa"}`}, arEnt{name: "manifest.json", body: `{"name":"pwa","icons":[]}`}, arEnt{name: "package-lock.json", body: "{}"}), "", ""},
+		"manifest.json is a list":     {mkZip(t, arEnt{name: "manifest.json", body: `[{"name":"a"}]`}, arEnt{name: "package-lock.json", body: "{}"}), "", ""},
+		"image tar among sources":     {mkZip(t, arEnt{name: "fixtures/img.tar", body: string(mkTarGz(t, false, oci...))}, arEnt{name: "package-lock.json", body: "{}"}), "", "fixtures/img.tar"},
+		"image tar in a tar in a zip": {mkZip(t, arEnt{name: "bundle.tar", body: string(mkTarGz(t, false, arEnt{name: "b/img.tar", body: string(mkTarGz(t, false, oci...))}, arEnt{name: "b/run.sh", body: "x"}))}), "", "bundle.tar!/b/img.tar"},
+		"one ordinary tar inside":     {mkZip(t, arEnt{name: "src.tar", body: string(mkTarGz(t, false, arEnt{name: "package-lock.json", body: "{}"}))}), "", ""},
 	} {
 		os.Remove(logPath)
-		_, sc := runScan(t, s, ck, name, "fs", c.file)
+		id, sc := runScan(t, s, ck, name, "fs", c.file)
 		calls := readLog(logPath)
 		if c.want == "" {
-			if sc.Status != "done" || len(calls) != 2 || strings.Contains(calls[0], "blobs/") {
+			want := 2
+			if c.image != "" {
+				want = 3
+			}
+			if sc.Status != "done" || len(calls) != want || strings.Contains(calls[0], "blobs/") ||
+				want == 3 && calls[2] != "image|"+filepath.Join(s.cfg.DataDir, "work", itoa(id), "src", filepath.FromSlash(c.image)) {
 				t.Errorf("%s: %s %q, trivy calls %v", name, sc.Status, sc.Error, calls)
 			}
 		} else if sc.Status != "failed" || !strings.Contains(sc.Error, c.want) || len(calls) != 0 {
 			t.Errorf("%s: %s %q, trivy calls %v", name, sc.Status, sc.Error, calls)
 		}
+	}
+}
+
+// An offline bundle: an image tar beside its scripts and lock files. The image gets a pass of its own, and what that
+// finds is stored at the tar's path in the upload, so two images in one bundle stay apart.
+func TestImageInsideSource(t *testing.T) {
+	s := testServer(t)
+	_, ck := memberSession(t, s)
+	logPath := useFakeTrivy(t, s, []byte(npmDoc))
+	imgOut := filepath.Join(t.TempDir(), "image.json")
+	os.WriteFile(imgOut, []byte(`{"SchemaVersion":2,"ArtifactName":"$INPUT","ArtifactType":"container_image","Metadata":{"OS":{"Family":"ubuntu","Name":"24.04"}},"Results":[
+		{"Target":"$INPUT (ubuntu 24.04)","Class":"os-pkgs","Type":"ubuntu","Packages":[{"Name":"libc6","Version":"2.39","Identifier":{"PURL":"pkg:deb/ubuntu/libc6@2.39"}}],
+		 "Vulnerabilities":[{"VulnerabilityID":"CVE-2025-0001","PkgName":"libc6","InstalledVersion":"2.39","Severity":"MEDIUM"}]},
+		{"Target":"Python","Class":"lang-pkgs","Type":"python-pkg","Packages":[{"Name":"pip","Version":"24.0","FilePath":"usr/lib/pip/METADATA"}],
+		 "Vulnerabilities":[{"VulnerabilityID":"CVE-2025-0002","PkgName":"pip","InstalledVersion":"24.0","Severity":"HIGH","PkgPath":"usr/lib/pip/METADATA"}]}]}`), 0o644)
+	t.Setenv("FAKETRIVY_OUT_IMAGE", imgOut)
+	oci := mkTarGz(t, false, arEnt{name: "blobs/sha256/1b7c", body: "layer"}, arEnt{name: "index.json", body: "{}"}, arEnt{name: "oci-layout", body: "{}"})
+	src := mkZip(t, arEnt{name: "bundle/package-lock.json", body: "{}"}, arEnt{name: "bundle/image/app.tar", body: string(oci)})
+
+	id, sc := runScan(t, s, ck, "bundle", "fs", src)
+	if sc.Status != "done" || sc.Summary.Packages == nil || *sc.Summary.Packages != 3 || len(sc.Summary.Warnings) != 0 {
+		t.Fatalf("bundle with an image: %+v", sc)
+	}
+	work := filepath.Join(s.cfg.DataDir, "work", itoa(id))
+	if calls := readLog(logPath); len(calls) != 3 || !strings.HasSuffix(calls[0], "|files=bundle/image/app.tar,bundle/package-lock.json") || calls[2] != "image|"+work+"/src/bundle/image/app.tar" {
+		t.Fatalf("trivy calls: %v", calls)
+	}
+	for rule, path := range map[string]string{"CVE-2021-23337": "package-lock.json", "CVE-2025-0001": "bundle/image/app.tar", "CVE-2025-0002": "bundle/image/app.tar!/usr/lib/pip/METADATA"} {
+		if n := qInt(t, s, `select count(*) from findings f join scan_findings sf on sf.finding_id=f.id where sf.scan_id=$1 and f.rule_id=$2 and f.pkg_path=$3`, id, rule, path); n != 1 {
+			t.Errorf("%s at %s: %d findings", rule, path, n)
+		}
+	}
+	// the recheck needs the image's operating system to look its OS packages up again
+	if n := qInt(t, s, `select count(*) from scans where id=$1 and summary->'os'->>'family' = 'ubuntu'`, id); n != 1 {
+		t.Errorf("the image's OS is not in the scan summary")
+	}
+	raw := do(t, s, "GET", "/api/v1/scans/"+itoa(id)+"/raw", nil, ck).Body.Bytes()
+	if rep := parseReport(t, "trivy", raw); len(rep.Findings) != 3 || bytes.Contains(raw, []byte("work/")) || !bytes.Contains(raw, []byte(`"bundle/image/app.tar (ubuntu 24.04)"`)) {
+		t.Fatalf("raw report: %+v\n%s", rep, raw)
+	}
+
+	// an image Trivy cannot read is left out and said; the rest of the bundle is still scanned
+	t.Setenv("FAKETRIVY_FAIL_IMAGE", "unable to initialize archive image")
+	if _, sc := runScan(t, s, ck, "bundle", "fs", src); sc.Status != "done" || *sc.Summary.Packages != 1 || len(sc.Summary.Warnings) != 1 || !strings.Contains(sc.Summary.Warnings[0], "1개는 풀지 못해") {
+		t.Fatalf("an image that cannot be read: %+v", sc)
 	}
 }
 

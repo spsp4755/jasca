@@ -60,8 +60,9 @@ var keepShut = append([]string{".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"
 
 // unpacked is what extractArchive left in dst.
 type unpacked struct {
-	files, jars int // regular files, and the Java archives among them
-	skipped     int // archives inside the upload that could not be opened and were left closed
+	files, jars int      // regular files, and the Java archives among them
+	skipped     int      // archives inside the upload that could not be opened and were left closed
+	images      []string // container image tars among the files, left as they are: Trivy reads them as images
 }
 
 // extractArchive puts an upload into dst the way Trivy can read it, in Go only. An archive is unpacked: zip (jar,
@@ -83,8 +84,9 @@ func extractArchive(ctx context.Context, archive, name, dst string, maxBytes int
 	if errors.Is(err, errNotArchive) {
 		err = x.plain(archive, name)
 	}
-	if err == nil {
-		err = imageInSource(ctx, x.root) // before the archives inside are opened: an image tar must still be one file
+	if err == nil && imageDir(x.root) {
+		// a docker save or OCI layout at the root: trivy fs finds nothing in layer blobs and the scan would look clean
+		err = errImageAsSource
 	}
 	if err == nil {
 		err = x.nested(x.root, 1)
@@ -92,7 +94,7 @@ func extractArchive(ctx context.Context, archive, name, dst string, maxBytes int
 	if err != nil {
 		return u, err
 	}
-	u.skipped = x.skipped
+	u.skipped, u.images = x.skipped, x.images
 	err = filepath.WalkDir(x.root, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -111,6 +113,7 @@ type budget struct {
 	left    int64 // bytes still allowed
 	entries int
 	skipped int
+	images  []string
 }
 
 type extractor struct {
@@ -192,6 +195,8 @@ func (x *extractor) plain(file, name string) error {
 
 // nested opens the archives found under dir, each into "<file>!" beside it, nestDepth levels deep. One that cannot
 // be opened (damaged, encrypted, over the budget) is left as the file it is and counted: the rest is still scanned.
+// A container image tar (an offline bundle carries one beside its scripts) is not opened: unpacked it is layer blobs
+// that trivy fs finds nothing in, so it is listed for a pass of its own.
 func (x *extractor) nested(dir string, depth int) error {
 	var found []string
 	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
@@ -207,11 +212,17 @@ func (x *extractor) nested(dir string, depth int) error {
 		return err
 	}
 	for _, p := range found {
+		if isImageTar(x.ctx, p, x.left) {
+			x.images = append(x.images, p)
+			continue
+		}
 		sub := &extractor{ctx: x.ctx, root: p + "!", inner: true, budget: x.budget}
 		left := x.left
 		err := sub.unpack(p, filepath.Base(p))
 		if err == nil && imageDir(sub.root) {
-			err = errNotArchive // a container image kept among the sources: its layers are not this upload's files
+			// shortcut: an image under xz/zstd or in a zip is not told apart before it is unpacked, and is then dropped
+			// unscanned; hand it to the image pass too if such bundles turn up.
+			err = errNotArchive
 		}
 		if err == nil && depth < nestDepth {
 			err = sub.nested(sub.root, depth+1)
@@ -631,30 +642,8 @@ func (x *extractor) asar(f *os.File, size int64) error {
 
 var (
 	errImageAsSource = &archiveError{"컨테이너 이미지 tar로 보입니다. 파일 종류를 '컨테이너 이미지'로 골라 다시 올리세요."}
-	errImageInside   = &archiveError{"압축 파일 안에 이미지 tar가 들어 있습니다. tar 파일을 그대로 올리세요."}
 	javaArchiveExts  = []string{".jar", ".war", ".ear", ".par"} // what Trivy's jar analyser opens
 )
-
-// imageInSource looks at an unpacked source upload before Trivy does. A container image (a docker save or OCI layout
-// at the root, or one image tar and nothing else) is refused: trivy fs finds nothing in layer blobs and the scan
-// would look clean.
-func imageInSource(ctx context.Context, src string) error {
-	if imageDir(src) {
-		return errImageAsSource
-	}
-	files, only := 0, ""
-	err := filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		files, only = files+1, p
-		return ctx.Err()
-	})
-	if err == nil && files == 1 && isImageTar(ctx, only) {
-		err = errImageInside
-	}
-	return err
-}
 
 // imageDir: dir is an unpacked docker save archive or OCI layout.
 func imageDir(dir string) bool {
@@ -682,8 +671,9 @@ func dockerManifest(b []byte) bool {
 	return json.Unmarshal(b, &m) == nil && len(m) > 0 && m[0].Config != "" && len(m[0].Layers) > 0
 }
 
-// isImageTar: the file is a tar or tar.gz with a docker save manifest or an OCI layout marker at its root.
-func isImageTar(ctx context.Context, name string) bool {
+// isImageTar: the file is a tar or tar.gz with a docker save manifest or an OCI layout marker at its root. A tar.gz
+// is inflated to look, for at most max bytes: one that is larger is not recognized.
+func isImageTar(ctx context.Context, name string, max int64) bool {
 	f, err := os.Open(name)
 	if err != nil {
 		return false
@@ -695,6 +685,7 @@ func isImageTar(ctx context.Context, name string) bool {
 		if r, err = gzip.NewReader(f); err != nil {
 			return false
 		}
+		r = io.LimitReader(r, max)
 	}
 	tr := tar.NewReader(r)
 	for ctx.Err() == nil {

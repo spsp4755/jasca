@@ -356,16 +356,27 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 		return err
 	}
 	var warnings, notes []string
-	err = run(opts, p.Kind, input, out)
-	if errors.Is(err, trivy.ErrNoJavaDB) && p.Kind == "image" { // scan everything else and say what was left out
-		if err = out.Truncate(0); err == nil {
-			_, err = out.Seek(0, io.SeekStart)
+	// an image with Java archives and no Java DB: scan everything else and say what was left out
+	runImage := func(input string, out *os.File) error {
+		o := opts
+		err := run(o, "image", input, out)
+		if errors.Is(err, trivy.ErrNoJavaDB) {
+			if err = out.Truncate(0); err == nil {
+				_, err = out.Seek(0, io.SeekStart)
+			}
+			if err != nil {
+				return err
+			}
+			if o.NoJavaDB = true; !slices.Contains(warnings, warnJavaImage) {
+				warnings = append(warnings, warnJavaImage)
+			}
+			err = run(o, "image", input, out)
 		}
-		if err != nil {
-			return err
-		}
-		opts.NoJavaDB = true
-		warnings = append(warnings, warnJavaImage)
+		return err
+	}
+	if p.Kind == "image" {
+		err = runImage(input, out)
+	} else {
 		err = run(opts, p.Kind, input, out)
 	}
 	if err != nil {
@@ -396,9 +407,6 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 			}
 			return fmt.Errorf("%w: %w", errTrivyRun, err)
 		}
-	}
-	if up.skipped > 0 {
-		warnings = append(warnings, fmt.Sprintf(warnNested, up.skipped))
 	}
 	// keep the raw report like an upload when it fits the report limit
 	var raw []byte
@@ -480,6 +488,51 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 			}
 			notes = append(notes, fmt.Sprintf(noteIdentified, len(found), identifiedBy(found)))
 		}
+	}
+	// A container image among the files (an offline bundle: the image tar, its scripts, its notes) is scanned as an
+	// image, and what is found goes under the tar's path in the upload. One Trivy cannot read is counted like an
+	// archive that cannot be opened.
+	for i, img := range up.images {
+		rel, err := filepath.Rel(input, img)
+		if err != nil {
+			return err
+		}
+		iout, err := os.Create(filepath.Join(work, fmt.Sprintf("image-%d.json", i)))
+		if err != nil {
+			return err
+		}
+		defer iout.Close()
+		if err := runImage(img, iout); errors.Is(err, trivy.ErrInput) {
+			up.skipped++
+			continue
+		} else if err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			return fmt.Errorf("%w: %w", errTrivyRun, err)
+		}
+		// Trivy names its results after the path it was given: the server's work directory stays out of the report
+		b, err := os.ReadFile(iout.Name())
+		if err == nil {
+			err = os.WriteFile(iout.Name(), bytes.ReplaceAll(b, []byte(input+string(filepath.Separator)), nil), 0o644)
+		}
+		if err != nil {
+			return err
+		}
+		if err := more(iout, func(r *formats.Report) map[string]bool {
+			r.Under(filepath.ToSlash(rel))
+			// shortcut: one operating system per target, so the recheck looks the OS packages of a second image with
+			// another OS up under the first one's; store the OS per package when bundles with mixed images are common.
+			if rep.Merge(r); rep.OS == nil {
+				rep.OS = r.OS
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	if up.skipped > 0 {
+		warnings = append(warnings, fmt.Sprintf(warnNested, up.skipped))
 	}
 	if raw != nil { // one report for every pass, named after the target instead of the work directory
 		if raw, err = trivy.Report(raw, p.Target, extra...); err != nil {
