@@ -33,7 +33,7 @@ JASCA는 폐쇄망 Kubernetes에서 쓰는 취약점 관리 서비스입니다. 
 
 ## 빠른 시작 (Kubernetes, 폐쇄망)
 
-릴리스 파일(`jasca-vX.Y.Z.tar.gz`, `jasca.yaml`)을 반입하고 다음 순서로 설치합니다. PostgreSQL은 사내 DB를 쓰고(13 이상), 없으면 `postgres.yaml`로 따로 띄웁니다. 전체 절차(이미지 반입, Keycloak 설정, Trivy DB 올리기, 업그레이드, 백업)는 **[DEPLOY-OFFLINE.md](DEPLOY-OFFLINE.md)** 를 보세요.
+서비스 이미지(`jasca-vX.Y.Z.tar.gz`), `jasca.yaml`, 취약점 DB(`db.tar.gz`)를 반입합니다. Java 검사에는 `javadb.tar.gz`도 필요합니다. 악용 정보는 `known_exploited_vulnerabilities.json`과 `epss_scores-current.csv.gz`로 갱신합니다. PostgreSQL은 기존 서버(13 이상)를 사용합니다. 전체 절차(이미지 반입, Keycloak 설정, Trivy DB 올리기, 업그레이드, 백업)는 **[DEPLOY-OFFLINE.md](DEPLOY-OFFLINE.md)** 를 보세요.
 
 ```sh
 kubectl create namespace jasca

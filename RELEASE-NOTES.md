@@ -9,4 +9,17 @@
 
 ## 설치 및 업그레이드
 
-SHA256SUMS로 다운로드를 검증하고 DEPLOY-OFFLINE.md에 따라 jasca-v1.8.0.tar.gz와 jasca.yaml을 사용하세요. 기존 설치는 PostgreSQL을 먼저 백업하고 같은 DB와 PVC를 유지하세요. 시작 시 마이그레이션 013이 scans 테이블에 file_review 열을 추가합니다. 기존 검사에 새 분석 결과가 필요하면 다시 검사하세요. Trivy DB는 별도로 준비합니다.
+SHA256SUMS로 다운로드를 검증하고 DEPLOY-OFFLINE.md에 따라 jasca-v1.8.0.tar.gz와 jasca.yaml을 사용하세요. 기존 설치는 PostgreSQL을 먼저 백업하고 같은 DB와 PVC를 유지하세요. 시작 시 마이그레이션 013이 scans 테이블에 file_review 열을 추가합니다. 기존 검사에 새 분석 결과가 필요하면 다시 검사하세요. 기존 PostgreSQL 서버를 사용하며 PostgreSQL 이미지와 매니페스트는 배포 파일에서 제외했습니다.
+
+## 오프라인 검사 데이터
+
+압축을 풀지 않고 **관리 → Trivy DB**에서 각각 업로드하세요.
+
+| 파일 | 업로드 위치 | 데이터 기준일(UTC) |
+|---|---|---|
+| db.tar.gz | 취약점 DB (서버 검사 필수) | 2026-12-14 |
+| javadb.tar.gz | Java DB (JAR·WAR·EAR 검사) | 2026-12-14 |
+| known_exploited_vulnerabilities.json | 악용 정보 → CISA KEV | 2026-12-11 |
+| epss_scores-current.csv.gz | 악용 정보 → EPSS | 2026-12-13 |
+
+출처는 Aqua Security Trivy DB와 Java DB, CISA KEV, FIRST EPSS입니다. 시간이 지나면 배포 가이드에 따라 새 데이터로 갱신하세요.
