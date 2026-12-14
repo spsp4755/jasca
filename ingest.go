@@ -26,6 +26,8 @@ type ingestInput struct {
 	UserID, TokenID                     *int64
 	ScanID                              *int64   // pre-created queued scan for server scan jobs: finished instead of inserted
 	Warnings                            []string // what the scan could not examine, in Korean (summary.warnings)
+	TrivyVulns                          *int
+	FileHints                           []fileHint
 	Notes                               []string // how the scan came by its result, in Korean (summary.notes)
 	NotJudged                           string   // set: the policy fails with this reason whatever the counts are
 }
@@ -69,7 +71,7 @@ func (s *server) ingest(ctx context.Context, in ingestInput) (*ingestResult, err
 			return err
 		}
 		if sum != nil && in.ScanID == nil {
-			err := tx.QueryRow(ctx, `select id, summary - '{os,packages,warnings,db_updated_at}'::text[] from scans where target_id = $1 and report_sha256 = $2
+			err := tx.QueryRow(ctx, `select id, summary - '{os,packages,warnings,notes,file_hints,trivy_vulns,db_updated_at}'::text[] from scans where target_id = $1 and report_sha256 = $2
 				and status = 'done' and created_at > now() - interval '10 minutes' order by id desc limit 1`,
 				res.TargetID, sum).Scan(&res.ScanID, &res.Summary)
 			if err == nil {
@@ -168,6 +170,12 @@ func (s *server) ingest(ctx context.Context, in ingestInput) (*ingestResult, err
 		stored["packages"] = len(rep.Packages) // how much was examined: a clean result of 0 packages is no result
 		if len(in.Warnings) > 0 {
 			stored["warnings"] = in.Warnings
+		}
+		if in.TrivyVulns != nil {
+			stored["trivy_vulns"] = *in.TrivyVulns
+		}
+		if len(in.FileHints) > 0 {
+			stored["file_hints"] = in.FileHints
 		}
 		if len(in.Notes) > 0 {
 			stored["notes"] = in.Notes

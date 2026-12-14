@@ -1,3 +1,4 @@
+import FileHints, { TrivyResult } from "../components/FileHints";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -79,8 +80,10 @@ export default function Scan() {
           </>
         )} />
 
+      {s && <TrivyResult summary={s.summary} />}
       {s && <PolicyBanner s={s} />}
       {s?.summary.warnings?.map((w) => <div key={w} className="alert alert-warn" role="status"><Icon name="alert" /><span>{w}</span></div>)}
+      <FileHints hints={s?.summary.file_hints} />
       {s?.summary.notes?.map((n) => <div key={n} className="alert alert-info" role="status"><Icon name="info" /><span>{n}</span></div>)}
 
       <div className="detail-grid">

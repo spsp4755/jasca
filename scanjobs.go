@@ -454,17 +454,34 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 		if err := more(jout, rep.MergeInstalled); err != nil {
 			return err
 		}
+	}
+	var checks fileChecks
+	if p.Kind == "fs" {
 		// what neither pass can read: JASCA names the components itself and Trivy looks them up, as for an SBOM
 		known := map[string]bool{}
 		for _, pk := range rep.Packages {
 			known[pk.Path] = true
 		}
-		found, err := identify(ctx, input, known)
+		checks, err = inspectFiles(ctx, input, jout != nil, known)
+		if err != nil {
+			return err
+		}
+		warnings = append(warnings, checks.warnings()...)
+		var found []trivy.Package
+		if jout != nil {
+			found, err = identify(ctx, input, known)
+		}
 		if err != nil {
 			return err
 		}
 		if len(found) > 0 {
-			bom, err := trivy.CycloneDX(found)
+			notes = append(notes, fmt.Sprintf(noteIdentified, len(found), identifiedBy(found)))
+		}
+		if len(checks.packages) > 0 {
+			notes = append(notes, fmt.Sprintf("의존성 파일과 설정에 고정된 패키지 %d개를 추가로 대조했습니다. 선언한 버전은 실제 설치 버전과 다를 수 있습니다.", len(checks.packages)))
+		}
+		if len(found)+len(checks.packages) > 0 {
+			bom, err := trivy.CycloneDX(append(found, checks.packages...))
 			if err != nil {
 				return err
 			}
@@ -486,7 +503,6 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 			if err := more(iout, func(r *formats.Report) map[string]bool { rep.Merge(r); return nil }); err != nil {
 				return err
 			}
-			notes = append(notes, fmt.Sprintf(noteIdentified, len(found), identifiedBy(found)))
 		}
 	}
 	// A container image among the files (an offline bundle: the image tar, its scripts, its notes) is scanned as an
@@ -555,11 +571,26 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 			rep.Complete[sc+":trivy"] = true
 		}
 	}
+	if checks.unresolved > 0 || checks.incompleteInventory || up.skipped > 0 {
+		delete(rep.Complete, "vuln:trivy")
+	}
+	var vulnCount *int
+	if slices.Contains(opts.Scanners, "vuln") {
+		n := 0
+		for _, f := range rep.Findings {
+			if f.Kind == "vuln" {
+				n++
+			}
+		}
+		if n > 0 || len(rep.Packages) > 0 {
+			vulnCount = &n
+		}
+	}
 	ref := p.Ref
 	if ref == "" && p.Kind == "image" {
 		ref = rep.Ref
 	}
 	_, err = s.ingest(ctx, ingestInput{ProjectID: projectID, TargetKind: p.Kind, TargetName: p.Target, Ref: ref,
-		Source: "server", Report: rep, Raw: raw, UserID: j.CreatedBy, ScanID: j.ScanID, Warnings: warnings, Notes: notes, NotJudged: notJudged})
+		Source: "server", Report: rep, Raw: raw, UserID: j.CreatedBy, ScanID: j.ScanID, Warnings: warnings, Notes: notes, FileHints: checks.hints, TrivyVulns: vulnCount, NotJudged: notJudged})
 	return err
 }
