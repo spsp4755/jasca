@@ -50,6 +50,11 @@ L.run(async () => {
   await page.getByRole("heading", { name: "lodash-app" }).waitFor();
   await page.getByText("같은 대상·형식의 이전 스캔이 없습니다").waitFor();
   L.ok(await page.getByRole("tab", { name: /새로 발견/ }).count() === 0, "a first scan lists its results without the comparison tabs");
+  const review = page.getByRole("region", { name: "파일 분석" });
+  await review.getByRole("tab", { name: /구성 요소/ }).click();
+  await review.getByRole("searchbox").fill("lodash");
+  await review.getByText("lodash 4.17.15", { exact: true }).waitFor();
+  L.ok(scan.review.sha256 === require("crypto").createHash("sha256").update(fs.readFileSync(tgz)).digest("hex"), "upload hash matches the original tarball");
   await L.shot(page, "scan-result");
   const raw = await (await kim.ctx.request.get(`${L.BASE}/api/v1/scans/${id}/raw`)).json();
   L.ok(raw.ArtifactName === "lodash-app" && raw.SchemaVersion === 2 && raw.Results.length > 0, `the downloaded report names the target, not the server's work directory (${raw.ArtifactName})`);

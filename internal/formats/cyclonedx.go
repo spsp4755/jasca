@@ -45,7 +45,11 @@ func (cdxParser) Parse(r io.Reader) (*Report, error) {
 			return eachElem(dec, func() error {
 				var c struct {
 					Type, Name, Version, PURL string
-					Properties                []struct{ Name, Value string }
+					Licenses                  []struct {
+						License    struct{ ID string }
+						Expression string
+					}
+					Properties []struct{ Name, Value string }
 				}
 				if err := dec.Decode(&c); err != nil {
 					return err
@@ -55,6 +59,15 @@ func (cdxParser) Parse(r io.Reader) (*Report, error) {
 				}
 				if c.Type != "library" && c.Type != "framework" {
 					return nil
+				}
+				for _, l := range c.Licenses {
+					id := l.License.ID
+					if id == "" {
+						id = l.Expression
+					}
+					if id != "" && len(id) <= 150 && len(rep.Licenses) < 10000 {
+						rep.Licenses = append(rep.Licenses, id)
+					}
 				}
 				eco := ecoFromPURL(c.PURL)
 				var srcName, srcVer, srcRel string

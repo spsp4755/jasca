@@ -270,7 +270,7 @@ func (s *server) runServerScan(ctx context.Context, j *job) error {
 	conf, err := s.trivyConf(ctx) // a scan never runs without the admin's filters because they could not be read
 	opts := s.trivyOptions(conf)
 	if err == nil {
-		err = s.serverScan(ctx, j, projectID, p, opts)
+		err = s.serverScan(ctx, j, projectID, p, opts, conf.reviewRules)
 	}
 	if err == nil || errors.Is(err, errScanCanceled) || errors.Is(context.Cause(ctx), errJobCanceled) {
 		if err != nil {
@@ -317,7 +317,7 @@ const (
 	notJudgedNothing = "검사한 패키지나 설정 파일이 없어 정책을 통과로 판정하지 않았습니다."
 )
 
-func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scanJobPayload, opts trivy.Options) error {
+func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scanJobPayload, opts trivy.Options, rules reviewRules) error {
 	if opts.Timeout > 0 { // the whole scan: unpacking, Trivy (both passes), storing the result
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
@@ -327,6 +327,10 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 	input := filepath.Join(work, "upload")
 	if _, err := os.Stat(input); os.IsNotExist(err) { // removed when a restart interrupted an earlier run
 		return &archiveError{"업로드한 파일이 없습니다(서버 재시작 등). 다시 올려 주세요."}
+	}
+	review := newReview(rules, slices.Contains(opts.Scanners, "secret"))
+	if err := review.hash(ctx, input, p.File, true); err != nil {
+		return err
 	}
 	var up unpacked
 	if p.Kind == "fs" {
@@ -462,7 +466,7 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 		for _, pk := range rep.Packages {
 			known[pk.Path] = true
 		}
-		checks, err = inspectFiles(ctx, input, jout != nil, known)
+		checks, err = inspectWithReview(ctx, input, jout != nil, known, review, opts.SkipDirs, opts.SkipFiles)
 		if err != nil {
 			return err
 		}
@@ -523,6 +527,7 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 		defer iout.Close()
 		if err := runImage(img, iout); errors.Is(err, trivy.ErrInput) {
 			up.skipped++
+			review.add("gap", filepath.ToSlash(rel), 0, "이미지 분석 실패", "")
 			continue
 		} else if err != nil {
 			if ctx.Err() != nil {
@@ -574,8 +579,20 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 			rep.Complete[sc+":trivy"] = true
 		}
 	}
-	if checks.unresolved > 0 || checks.incompleteInventory || up.skipped > 0 {
+	// An unreadable archive can hide every kind of finding. A partial
+	// library inventory must not resolve previously reported vulnerabilities.
+	if up.skipped > 0 {
+		clear(rep.Complete)
+	}
+	if len(rep.Packages) == 0 || checks.unresolved > 0 || checks.incompleteInventory || (jopts.NoJavaDB && up.jars > 0) || slices.Contains(warnings, warnJavaImage) {
 		delete(rep.Complete, "vuln:trivy")
+	}
+	if jopts.NoJavaDB && up.jars > 0 {
+		review.add("gap", "", 0, fmt.Sprintf("Java 아카이브 %d개", up.jars), "Java DB 설치 후 다시 검사하세요.")
+	}
+	review.finish(rep, checks, up, warnings, slices.Contains(opts.Scanners, "vuln"))
+	if review.denied {
+		notJudged = "차단 해시 일치 또는 기준 파일 불일치로 정책을 통과하지 못했습니다."
 	}
 	var vulnCount *int
 	if slices.Contains(opts.Scanners, "vuln") {
@@ -594,6 +611,6 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 		ref = rep.Ref
 	}
 	_, err = s.ingest(ctx, ingestInput{ProjectID: projectID, TargetKind: p.Kind, TargetName: p.Target, Ref: ref,
-		Source: "server", Report: rep, Raw: raw, UserID: j.CreatedBy, ScanID: j.ScanID, Warnings: warnings, Notes: notes, FileHints: checks.hints, TrivyVulns: vulnCount, NotJudged: notJudged})
+		Source: "server", Report: rep, Raw: raw, UserID: j.CreatedBy, ScanID: j.ScanID, Warnings: warnings, Notes: notes, FileHints: checks.hints, Review: review, TrivyVulns: vulnCount, NotJudged: notJudged})
 	return err
 }

@@ -1,3 +1,4 @@
+import FileReview from "../components/FileReview";
 import FileHints, { TrivyResult } from "../components/FileHints";
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { Link, useBlocker, useSearchParams } from "react-router-dom";
@@ -22,7 +23,7 @@ const NEW = "__new__";
 const LAST_PROJECT = "jasca.scan.project";
 type Kind = "fs" | "image";
 const KIND_TEXT: Record<Kind, [string, string]> = {
-  fs: ["소스 코드·패키지", "압축 파일(zip, tar.gz, 7z 등), 설치 파일(msi, rpm, deb), JAR, 실행 파일, 스크립트, MCP 설정, CycloneDX JSON SBOM"],
+  fs: ["소스 코드·패키지", "압축 파일(zip, tar.gz, 7z 등), 설치 파일(msi, rpm, deb), JAR, 실행 파일, 스크립트, MCP 설정, CycloneDX·SPDX 2.x JSON SBOM"],
   image: ["컨테이너 이미지", "docker save 또는 podman save로 만든 tar"],
 };
 // how to make each kind of file: [title, where to run it, command, what gets read]
@@ -177,13 +178,14 @@ function ScanRun({ run, onCancelUpload, onAgain, onEdit }: { run: Run; onCancelU
           <div role="status" className="stack">
             <TrivyResult summary={s.summary} />
             <p className="scan-verdict">
-              <Icon name={total || warnings.length || s.summary.file_hints?.length ? "alert" : "shieldCheck"} size={20} />
+              <Icon name={total || warnings.length || s.summary.file_hints?.length || s.review?.counts.hash || s.review?.counts.secret || s.summary.coverage === "unknown" || s.summary.coverage === "disabled" ? "alert" : "shieldCheck"} size={20} />
               <span><b>검사를 마쳤습니다.</b> {total ? <>열린 결과가 <b className="num">{fmtNumber(total)}</b>건 있습니다.</>
-                : warnings.length ? "검사하지 못한 것이 있어 '결과 없음'으로 볼 수 없습니다." : s.summary.file_hints?.length ? "열린 결과는 없지만 검토할 코드가 있습니다." : "검사한 범위에서 열린 결과가 없습니다."}
+                : s.review?.counts.hash ? "파일 무결성 검사에서 문제가 발견됐습니다." : s.review?.counts.secret ? "비밀정보 검토 항목을 확인하세요." : warnings.length ? "검사하지 못한 것이 있어 '결과 없음'으로 볼 수 없습니다." : s.summary.file_hints?.length ? "열린 결과는 없지만 검토할 코드가 있습니다." : "검사한 범위에서 열린 결과가 없습니다."}
                 {!!s.summary.packages && <> 패키지 <b className="num">{fmtNumber(s.summary.packages)}</b>개를 검사했습니다.</>}
                 {s.diff.previous_scan_id != null && <> 이전 스캔보다 새로 발견 <b className="num">{fmtNumber(s.diff.new)}</b>건, 사라짐 <b className="num">{fmtNumber(s.diff.fixed)}</b>건입니다.</>}</span>
             </p>
             {warnings.map((w) => <div key={w} className="alert alert-warn" style={{ margin: 0 }}><Icon name="alert" /><span>{w}</span></div>)}
+            {s.review && <FileReview key={s.id} review={s.review} />}
             <FileHints hints={s.summary.file_hints} />
             {s.summary.notes?.map((n) => <div key={n} className="alert alert-info" style={{ margin: 0 }}><Icon name="info" /><span>{n}</span></div>)}
             <ul className="sev-tiles scan-tiles">
@@ -440,7 +442,7 @@ function UploadTab({ projects, loaded }: { projects: Project[]; loaded: boolean 
           onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={drop}>
           {multi ? <><Icon name="fileText" size={20} /><span><strong>파일 {batch.length}개</strong> <span className="muted num">{fmtSize(batch.reduce((n, b) => n + b.file.size, 0))}</span></span><span className="dropzone-change">더 추가</span></>
             : file ? <><Icon name="fileText" size={20} /><span><strong>{file.name}</strong> <span className="muted num">{fmtSize(file.size)}</span></span><span className="dropzone-change">바꾸기</span></>
-            : <><strong>파일을 여기에 끌어다 놓거나 눌러서 고르세요</strong><span className="muted">압축 파일(zip·tar.gz·7z 등), 설치 파일(msi·rpm·deb), JAR·실행 파일, 스크립트, MCP 설정, CycloneDX JSON SBOM 또는 docker save로 만든 이미지 tar{maxMB ? ` · 최대 ${fmtLimit(maxMB)}` : ""}</span>
+            : <><strong>파일을 여기에 끌어다 놓거나 눌러서 고르세요</strong><span className="muted">압축 파일(zip·tar.gz·7z 등), 설치 파일(msi·rpm·deb), JAR·실행 파일, 스크립트, MCP 설정, CycloneDX·SPDX 2.x JSON SBOM 또는 docker save로 만든 이미지 tar{maxMB ? ` · 최대 ${fmtLimit(maxMB)}` : ""}</span>
                 <span className="muted">파일과 SBOM을 함께 검사하려면 ZIP으로 묶으세요. 여러 파일을 선택하면 각각 따로 검사합니다</span></>}
           <input ref={input} type="file" multiple hidden aria-hidden="true" tabIndex={-1} onChange={(e) => void pick(e.target.files)} />
         </div>

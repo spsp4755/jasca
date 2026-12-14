@@ -33,6 +33,7 @@ type trivyState struct {
 // trivySettings is the setting "trivy": what the admin chose for every server-side Trivy run (file scans, CycloneDX
 // uploads, the recheck). A value stored before the options existed has only scanners.
 type trivySettings struct {
+	reviewRules
 	Scanners          []string `json:"scanners"`
 	IgnoreUnfixed     bool     `json:"ignore_unfixed"`
 	Severities        []string `json:"severities"` // all five = no filter
@@ -72,6 +73,9 @@ func (st trivySettings) withDefaults() trivySettings {
 
 // validate says in Korean what is wrong with a PUT, or "".
 func (st trivySettings) validate() string {
+	if msg := st.validateRules(); msg != "" {
+		return msg
+	}
 	subset := func(all, sel []string) bool {
 		seen := map[string]bool{}
 		for _, x := range sel {

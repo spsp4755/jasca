@@ -211,6 +211,7 @@ const PRIORITIES: [TrivyOptions["detection_priority"], string, string][] = [
 
 const optionsOf = (s: TrivyOptions): TrivyOptions => ({
   scanners: s.scanners, pkg_types: s.pkg_types, include_dev_deps: s.include_dev_deps, severities: s.severities, ignore_unfixed: s.ignore_unfixed,
+  blocked_hashes: s.blocked_hashes ?? [], expected_files: s.expected_files ?? [], internal_hosts: s.internal_hosts ?? [], review_licenses: s.review_licenses ?? [],
   skip_dirs: s.skip_dirs, skip_files: s.skip_files, detection_priority: s.detection_priority, timeout_min: s.timeout_min,
 });
 /** all without k if cur has it, with k otherwise; always in all's order. */
@@ -234,6 +235,12 @@ function ScanOptions({ current, defaultTimeout }: { current: TrivyOptions; defau
   const qc = useQueryClient();
   const toast = useToast();
   const [f, setF] = useState(current);
+  const [rules, setRules] = useState({
+    blocked_hashes: current.blocked_hashes?.join("\n") ?? "",
+    expected_files: current.expected_files?.join("\n") ?? "",
+    internal_hosts: current.internal_hosts?.join("\n") ?? "",
+    review_licenses: current.review_licenses?.join("\n") ?? "",
+  });
   const [dirs, setDirs] = useState(current.skip_dirs.join("\n"));
   const [files, setFiles] = useState(current.skip_files.join("\n"));
   const save = useMutation<TrivyStatus, ApiError, TrivyOptions>({
@@ -242,7 +249,7 @@ function ScanOptions({ current, defaultTimeout }: { current: TrivyOptions; defau
     onSuccess: (st) => { qc.setQueryData(["/admin/trivy"], st); toast("스캔 옵션을 저장했습니다. 다음 스캔과 재평가부터 적용됩니다.", "ok"); },
   });
   const set = (p: Partial<TrivyOptions>) => { setF((c) => ({ ...c, ...p })); save.reset(); };
-  const next: TrivyOptions = { ...f, skip_dirs: lines(dirs), skip_files: lines(files) };
+  const next: TrivyOptions = { ...f, blocked_hashes: lines(rules.blocked_hashes), expected_files: lines(rules.expected_files), internal_hosts: lines(rules.internal_hosts), review_licenses: lines(rules.review_licenses), skip_dirs: lines(dirs), skip_files: lines(files) };
   const changed = JSON.stringify(next) !== JSON.stringify(current);
   const problem = !next.scanners.length ? "스캐너를 하나 이상 고르세요."
     : !next.pkg_types.length ? "패키지 종류를 하나 이상 고르세요."
@@ -301,6 +308,20 @@ function ScanOptions({ current, defaultTimeout }: { current: TrivyOptions; defau
           </div>
         </div>
 
+        <div className="opt-group">
+          <h3>파일 보안 검사</h3>
+          <p className="field-hint">다음 서버 파일 검사부터 적용합니다. 해시는 원본과 압축 해제된 파일을 비교하며, 차단 해시 일치나 기준 파일 불일치는 정책 실패로 처리합니다. 기존 결과의 DB 재평가에는 적용하지 않습니다.</p>
+          <div className="opt-cols">
+            {([
+              ["blocked_hashes", "차단 SHA-256", "한 줄에 64자리 해시 하나씩, 최대 1,000개"],
+              ["expected_files", "기준 파일", "한 줄에 SHA-256과 파일명을 공백으로 구분합니다. 경로 없이 대소문자까지 일치하는 이름만 비교합니다."],
+              ["internal_hosts", "내부 도메인과 IP", "한 줄에 하나씩 입력하세요. 일치하는 호스트만 내부로 표시합니다. 하위 도메인은 별도로 입력하세요."],
+              ["review_licenses", "검토할 라이선스", "한 줄에 식별자 하나씩 입력하세요. 예시 GPL-3.0-only. 일치하면 검토 표시가 추가됩니다."],
+            ] as const).map(([k, label, hint]) => <Field key={k} label={label} hint={hint}>
+              <textarea className="input mono" rows={3} spellCheck={false} value={rules[k]} onChange={(e) => { setRules({ ...rules, [k]: e.target.value }); save.reset(); }} />
+            </Field>)}
+          </div>
+        </div>
         <div className="opt-group">
           <h3>고급</h3>
           <fieldset className="opt-set">

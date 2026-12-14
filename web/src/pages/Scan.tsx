@@ -1,3 +1,4 @@
+import FileReview from "../components/FileReview";
 import FileHints, { TrivyResult } from "../components/FileHints";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -83,6 +84,7 @@ export default function Scan() {
       {s && <TrivyResult summary={s.summary} />}
       {s && <PolicyBanner s={s} />}
       {s?.summary.warnings?.map((w) => <div key={w} className="alert alert-warn" role="status"><Icon name="alert" /><span>{w}</span></div>)}
+      {s?.review && <FileReview key={s.id} review={s.review} />}
       <FileHints hints={s?.summary.file_hints} />
       {s?.summary.notes?.map((n) => <div key={n} className="alert alert-info" role="status"><Icon name="info" /><span>{n}</span></div>)}
 
@@ -151,7 +153,7 @@ export default function Scan() {
                   <div className="kv-row"><dt>올린 주체</dt><dd>{s.created_by || "시스템"}</dd></div>
                   <div className="kv-row"><dt>시작</dt><dd>{fmtDateTime(s.created_at)}</dd></div>
                   <div className="kv-row"><dt>완료</dt><dd>{fmtDateTime(s.finished_at)}</dd></div>
-                  {!s.has_raw && done && s.source !== "recheck" && <div className="kv-row"><dt>원본</dt><dd className="muted">보존 기간이 지나 삭제됨</dd></div>}
+                  {!s.has_raw && done && s.source !== "recheck" && <div className="kv-row"><dt>원본</dt><dd className="muted">{s.summary.raw_withheld ? "비밀값 보호를 위해 저장하지 않음" : "미저장 또는 보존 기간 만료"}</dd></div>}
                 </dl>
               )}
             </div>

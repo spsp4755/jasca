@@ -84,12 +84,17 @@ export interface Scan {
   id: number; project_id: number; target_id: number; target_kind: TargetKind; target_name: string; source: ScanSource;
   format: string; ref: string; status: JobState; error: string; created_by_user: number | null; created_by_token: number | null; created_by: string;
   /** packages: how many the scan examined. warnings: what it could not examine (Java archives without a Java DB, nothing recognisable). notes: how it came by the result (components it named itself). */
-  summary: Partial<Counts> & { os?: { family: string; name: string }; packages?: number; warnings?: string[]; notes?: string[]; trivy_vulns?: number; file_hints?: { path: string; line?: number; message: string }[]; db_updated_at?: string }; policy: PolicyResult | null; has_raw: boolean;
+  summary: Partial<Counts> & { os?: { family: string; name: string }; packages?: number; warnings?: string[]; notes?: string[]; raw_withheld?: boolean; coverage?: "unknown" | "disabled" | "partial" | "checked"; trivy_vulns?: number; file_hints?: { path: string; line?: number; message: string }[]; db_updated_at?: string }; policy: PolicyResult | null; has_raw: boolean;
   created_at: string; finished_at: string | null;
 }
 export interface ScanPage { items: Scan[]; next_before: number | null }
 /** diff compares with the previous done scan of the same target and format (set difference of linked findings). */
-export interface ScanDetail extends Scan { diff: { new: number; fixed: number; unchanged: number; not_covered: number; previous_scan_id: number | null } }
+export interface ScanEvidence { kind: string; path: string; value: string; detail?: string; line?: number }
+export interface ScanReview {
+  sha256: string; files: number; text: number; skipped: number; unknown: number; hidden: number;
+  counts: Record<string, number>; items: ScanEvidence[]; state: string;
+}
+export interface ScanDetail extends Scan { review?: ScanReview; diff: { new: number; fixed: number; unchanged: number; not_covered: number; previous_scan_id: number | null } }
 export interface ScanJobCreated { scan_id: number }
 
 // --- findings / vulns ---
@@ -234,6 +239,7 @@ export interface TrivyOptions {
   severities: Severity[]; pkg_types: TrivyPkgType[]; include_dev_deps: boolean; detection_priority: "precise" | "comprehensive";
   /** glob patterns, at most 50 of 1-200 characters each */
   skip_dirs: string[]; skip_files: string[];
+  blocked_hashes?: string[]; expected_files?: string[]; internal_hosts?: string[]; review_licenses?: string[];
   /** minutes, 1-240; 0 = default_timeout_min */
   timeout_min: number;
 }

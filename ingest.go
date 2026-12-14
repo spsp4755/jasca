@@ -19,6 +19,7 @@ import (
 )
 
 type ingestInput struct {
+	Review                              *scanReview
 	ProjectID                           int64
 	TargetKind, TargetName, Ref, Source string
 	Report                              *formats.Report
@@ -60,7 +61,12 @@ func (s *server) ingest(ctx context.Context, in ingestInput) (*ingestResult, err
 	var sum, gz []byte
 	if in.Raw != nil {
 		h := sha256.Sum256(in.Raw)
-		sum, gz = h[:], gzipBytes(in.Raw)
+		sum = h[:]
+		// A scanner can include source snippets around a secret. Keep the
+		// digest for duplicate detection but never retain that raw document.
+		if !slices.ContainsFunc(rep.Findings, func(f formats.Finding) bool { return f.Kind == "secret" }) && (in.Review == nil || in.Review.Counts["secret"] == 0) {
+			gz = gzipBytes(in.Raw)
+		}
 	}
 	err := s.tx(ctx, func(tx pgx.Tx) error {
 		// the upsert locks the target row until commit, so ingests of one target run one after another. A target the
@@ -71,7 +77,7 @@ func (s *server) ingest(ctx context.Context, in ingestInput) (*ingestResult, err
 			return err
 		}
 		if sum != nil && in.ScanID == nil {
-			err := tx.QueryRow(ctx, `select id, summary - '{os,packages,warnings,notes,file_hints,trivy_vulns,db_updated_at}'::text[] from scans where target_id = $1 and report_sha256 = $2
+			err := tx.QueryRow(ctx, `select id, summary - '{os,packages,warnings,notes,file_hints,coverage,raw_withheld,trivy_vulns,db_updated_at}'::text[] from scans where target_id = $1 and report_sha256 = $2
 				and status = 'done' and created_at > now() - interval '10 minutes' order by id desc limit 1`,
 				res.TargetID, sum).Scan(&res.ScanID, &res.Summary)
 			if err == nil {
@@ -167,6 +173,9 @@ func (s *server) ingest(ctx context.Context, in ingestInput) (*ingestResult, err
 		for k, v := range res.Summary {
 			stored[k] = v
 		}
+		if in.Raw != nil && gz == nil {
+			stored["raw_withheld"] = true
+		}
 		stored["packages"] = len(rep.Packages) // how much was examined: a clean result of 0 packages is no result
 		if len(in.Warnings) > 0 {
 			stored["warnings"] = in.Warnings
@@ -191,7 +200,10 @@ func (s *server) ingest(ctx context.Context, in ingestInput) (*ingestResult, err
 				stored["db_updated_at"] = dbAt
 			}
 		}
-		if _, err := tx.Exec(ctx, `update scans set summary = $2 where id = $1`, res.ScanID, stored); err != nil {
+		if in.Review != nil {
+			stored["coverage"] = in.Review.State
+		}
+		if _, err := tx.Exec(ctx, `update scans set summary = $2, file_review=$3 where id = $1`, res.ScanID, stored, in.Review); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `update targets set last_scan_at = now(),
@@ -270,7 +282,7 @@ func (s *server) trimRaw(ctx context.Context, targetID int64) error {
 			where `+one+` and sc.created_at < now() - make_interval(days => $2)
 			and sc.id not in (select id from (select id, row_number() over (partition by target_id order by created_at desc, id desc) rn
 				from scans where `+one+`) x where rn <= $1)),
-		raw as (update scans set raw = null where id in (select id from old) and raw is not null),
+		raw as (update scans set raw = null, file_review = null where id in (select id from old) and (raw is not null or file_review is not null)),
 		pk as (delete from packages where scan_id in (select id from old where inventory is not true)),
 		ch as (delete from scan_changes where scan_id in (select id from old where inventory is not true))
 		delete from scan_findings where scan_id in (select id from old where inventory is not true)`,

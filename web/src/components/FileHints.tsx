@@ -2,7 +2,10 @@ import type { ScanDetail } from "../api/types";
 
 export function TrivyResult({ summary }: { summary: ScanDetail["summary"] }) {
   const n = summary.trivy_vulns;
+  if (summary.coverage === "disabled") return <strong>취약점 검사가 꺼져 있습니다.</strong>;
+  if (summary.coverage === "unknown") return <strong>분석 불가 · 취약점과 대조할 패키지를 식별하지 못했습니다.</strong>;
   if (n == null) return null;
+  if (summary.coverage === "partial") return <strong>부분 검사 · 확인한 범위의 Trivy 취약점 {n.toLocaleString()}건</strong>;
   return <strong>이번 파일에서 Trivy가 {n > 0 ? `취약점 ${n.toLocaleString()}건을 탐지했습니다.` : "검사한 범위에서 알려진 취약점을 찾지 못했습니다."}</strong>;
 }
 

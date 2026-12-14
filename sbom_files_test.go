@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -40,5 +42,24 @@ func TestSBOMCoordinates(t *testing.T) {
 		if ok != (tc.want != "") || got.Name != tc.want {
 			t.Errorf("%s => %+v", tc.purl, got)
 		}
+	}
+}
+
+func TestSPDXAndCycloneDXLicenseReview(t *testing.T) {
+	dir := t.TempDir()
+	s := `{"spdxVersion":"SPDX-2.3","packages":[{"name":"lodash","versionInfo":"4.17.15","licenseDeclared":"MIT","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:npm/lodash@4.17.15"}]},{"name":"unknown","licenseDeclared":"NOASSERTION"}]}`
+	for name, body := range map[string]string{"vendor.spdx.json": s, "bom.json": strings.Replace(sampleBOM, `"type":"library"`, `"type":"library","licenses":[{"license":{"id":"MIT"}}]`, 1)} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := inspectFiles(t.Context(), dir, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notes, warnings []string
+	pkgs, partial := c.sbom.supplement(&formats.Report{}, nil, &notes, &warnings)
+	if len(pkgs) != 1 || !partial || len(warnings) != 1 || c.review.Counts["license"] != 2 || c.sbom.spdx != 1 {
+		t.Fatalf("%+v %v %v", c, notes, warnings)
 	}
 }

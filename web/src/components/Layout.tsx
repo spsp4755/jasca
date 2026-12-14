@@ -51,6 +51,15 @@ export default function Layout() {
   const [help, setHelp] = useState(false);
   const search = useRef<HTMLInputElement>(null);
   const [side, setSide] = useState(loadSide);
+  const [compact, setCompact] = useState(() => window.innerWidth < 760);
+  useEffect(() => {
+    const mq = matchMedia("(max-width: 759px)");
+    const update = () => setCompact(mq.matches);
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+  const rail = compact && /^\/scans?(?:\/|$)/.test(loc.pathname);
+  const collapsed = rail || side.c;
   const [resizing, setResizing] = useState(false);
   const keepSide = (s: Side) => { setSide(s); saveSide(s); };
   const toggleSide = () => keepSide({ ...side, c: !side.c });
@@ -114,9 +123,9 @@ export default function Layout() {
   };
 
   return (
-    <div className={`app${side.c ? " side-collapsed" : ""}${resizing ? " is-resizing" : ""}`} style={{ "--sidebar": `${side.c ? SIDE_RAIL : side.w}px` } as CSSProperties}>
+    <div className={`app${rail ? " scan-compact" : ""}${collapsed ? " side-collapsed" : ""}${resizing ? " is-resizing" : ""}`} style={{ "--sidebar": `${collapsed ? SIDE_RAIL : side.w}px` } as CSSProperties}>
       <a href="#main" className="skip-link">본문으로 건너뛰기</a>
-      <Sidebar me={me.data} onHelp={() => setHelp(true)} collapsed={side.c} onToggle={toggleSide} />
+      <Sidebar me={me.data} onHelp={() => setHelp(true)} collapsed={collapsed} onToggle={toggleSide} />
       <div className="side-resize no-print" role="separator" aria-orientation="vertical" aria-label="사이드바 너비 조절" tabIndex={0}
         aria-valuemin={SIDE_RAIL} aria-valuemax={SIDE_MAX} aria-valuenow={side.c ? SIDE_RAIL : side.w}
         title="끌어서 너비 조절 · 두 번 눌러 기본 너비" onPointerDown={dragSide} onKeyDown={keySide}

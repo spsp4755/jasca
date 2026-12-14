@@ -4,7 +4,8 @@ JASCA는 폐쇄망 Kubernetes에서 쓰는 취약점 관리 서비스입니다. 
 
 ## 주요 기능
 
-- **결과 수집**: Trivy JSON(취약점·설정 오류·비밀값), SARIF 2.1(Semgrep, Checkov 등), CycloneDX JSON SBOM을 업로드 API로 받습니다. SBOM은 받는 즉시 서버의 Trivy DB로 평가합니다. 파일 검사에서도 CycloneDX JSON을 단독으로 올리거나 앱과 같은 ZIP에 넣어 라이브러리 목록을 보완할 수 있습니다.
+- **결과 수집**: Trivy JSON(취약점·설정 오류·비밀값), SARIF 2.1(Semgrep, Checkov 등), CycloneDX JSON SBOM을 업로드 API로 받습니다. SBOM은 받는 즉시 서버의 Trivy DB로 평가합니다. 파일 검사에서도 CycloneDX 또는 SPDX 2.x JSON을 단독으로 올리거나 앱과 같은 ZIP에 넣어 라이브러리 목록을 보완할 수 있습니다.
+- **파일 분석**: 원본·압축 내부의 SHA-256, 실행 파일 의존성, 확장 프로그램 권한, 비밀정보 단서, 통신 주소, 라이선스와 검사 누락을 조회합니다. 관리자가 차단 해시, 기준 파일, 내부 호스트와 검토 라이선스를 설정할 수 있습니다.
 - **서버 스캔**: 파일을 올리면 서버의 Trivy가 검사합니다. 압축 파일(zip, tar.gz, 7z 등), 설치 파일(msi, rpm, deb), JAR, 실행 파일, `docker save` 이미지 tar를 받고, 안에 든 압축 파일까지 풀어서 봅니다. 압축 파일 안에 든 이미지 tar는 이미지로 검사합니다. exe 설치 프로그램과 PyInstaller 실행 파일도 안을 풀어서 보고, Trivy가 읽지 못하는 Rust 실행 파일, Electron 앱, .NET 라이브러리, 번들 JavaScript는 JASCA가 구성 요소를 알아내 대조합니다.
 - **[파일별 취약점과 코드 검토](docs/security-detection.md)**: package.json, requirements*.txt, MCP 설정에 고정된 패키지를 추가 대조합니다. 스크립트와 SKILL.md 등에서 찾은 HTTP 요청, 원격 리소스, 설치 구문은 이번 파일의 취약점 수와 구분해 표시합니다.
 - **새 취약점 반영**: 관리자가 오프라인 Trivy DB를 올리면 저장된 모든 대상의 패키지 목록을 자동으로 다시 평가합니다. 공개 DB에 없는 취약점은 **사내 Advisory**(화면 또는 CSV)로 등록하면 기존 결과에도 즉시 적용됩니다.

@@ -15,12 +15,13 @@ import (
 
 // A bundled SBOM supplements, never replaces, the scanned inventory.
 type bundledSBOM struct {
+	spdx                    int
 	bytesRead               int64
 	files, skipped, unknown int
 	packages                []trivy.Package
 }
 
-func (b *bundledSBOM) read(file, rel, name string) error {
+func (b *bundledSBOM) read(file, rel, name string, v *scanReview) error {
 	parser, _ := formats.Get("cyclonedx")
 	f, err := os.Open(file)
 	if err != nil {
@@ -32,7 +33,8 @@ func (b *bundledSBOM) read(file, rel, name string) error {
 		return err
 	}
 	named := name == "bom.json" || name == "sbom.json" || strings.HasSuffix(name, ".cdx.json") || strings.HasSuffix(name, ".cyclonedx.json")
-	if !named && !parser.Detect(head) {
+	spdx := strings.HasSuffix(name, ".spdx.json") || bytes.Contains(head, []byte(`"spdxVersion"`))
+	if !spdx && !named && !parser.Detect(head) {
 		return nil
 	}
 	b.files++
@@ -53,7 +55,23 @@ func (b *bundledSBOM) read(file, rel, name string) error {
 		b.skipped++
 		return nil
 	}
-	r, err := parser.Parse(bytes.NewReader(data))
+	var r *formats.Report
+	if spdx {
+		var ok bool
+		r, ok = spdxInventory(data, rel, v)
+		if !ok {
+			b.skipped++
+			return nil
+		}
+		b.spdx++
+	} else {
+		r, err = parser.Parse(bytes.NewReader(data))
+		if err == nil {
+			for _, id := range r.Licenses {
+				v.license(rel, 0, id)
+			}
+		}
+	}
 	if err != nil || len(r.Packages) == 0 {
 		b.skipped++
 		return nil
@@ -138,10 +156,17 @@ func (b *bundledSBOM) supplement(r *formats.Report, extra []trivy.Package, notes
 		added++
 	}
 	if b.files > b.skipped {
-		*notes = append(*notes, fmt.Sprintf("CycloneDX SBOM %d개에서 패키지 %d개를 추가했습니다(중복 %d개 제외). 목록에 적힌 버전이 실제 파일과 일치하는지는 확인하지 않았습니다.", b.files-b.skipped, added, duplicates))
+		format := "CycloneDX"
+		if b.spdx > 0 {
+			format = "SPDX"
+			if b.files-b.skipped > b.spdx {
+				format = "CycloneDX·SPDX"
+			}
+		}
+		*notes = append(*notes, fmt.Sprintf("%s SBOM %d개에서 패키지 %d개를 추가했습니다(중복 %d개 제외). 목록에 적힌 버전이 실제 파일과 일치하는지는 확인하지 않았습니다.", format, b.files-b.skipped, added, duplicates))
 	}
 	if b.skipped+b.unknown > 0 {
-		*warnings = append(*warnings, fmt.Sprintf("SBOM 파일 %d개와 구성 요소 %d개를 추가 대조하지 못했습니다. CycloneDX JSON 형식과 크기, 라이브러리 이름·버전·패키지 URL(PURL)을 확인하세요.", b.skipped, b.unknown))
+		*warnings = append(*warnings, fmt.Sprintf("SBOM 파일 %d개와 구성 요소 %d개를 추가 대조하지 못했습니다. CycloneDX 또는 SPDX 2.x JSON 형식과 크기, 라이브러리 이름·버전·패키지 URL(PURL)을 확인하세요.", b.skipped, b.unknown))
 		return extra, true
 	}
 	return extra, false

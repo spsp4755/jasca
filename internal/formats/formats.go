@@ -15,8 +15,9 @@ import (
 )
 
 type Report struct {
-	Format     string // "trivy" | "sarif" | "cyclonedx"
-	TargetKind string // "image" | "repo" | "fs" | "sbom" ("" = unknown; caller decides)
+	Licenses   []string // declared CycloneDX library licenses, for the file review
+	Format     string   // "trivy" | "sarif" | "cyclonedx"
+	TargetKind string   // "image" | "repo" | "fs" | "sbom" ("" = unknown; caller decides)
 	TargetName string
 	Ref        string
 	Packages   []Package

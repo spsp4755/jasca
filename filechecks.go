@@ -26,6 +26,8 @@ type fileHint struct {
 const maxExtraPackages = 10_000
 
 type fileChecks struct {
+	review                      *scanReview
+	jarBytes                    int
 	sbom                        bundledSBOM
 	hints                       []fileHint
 	packages                    []trivy.Package
@@ -88,7 +90,11 @@ func (c *fileChecks) mcp(rel string, data []byte, inventory bool) {
 		for _, key := range slices.Sorted(maps.Keys(servers)) {
 			s := servers[key]
 			if s.URL != "" {
+				c.review.host(rel, 0, s.URL)
 				c.hint(rel, 0, "MCP 서버 주소가 지정되어 있습니다. 연결 대상과 전송 권한을 확인하세요.")
+			}
+			if slices.Contains([]string{"sh", "bash", "cmd", "cmd.exe", "powershell", "pwsh", "powershell.exe"}, strings.ToLower(path.Base(strings.ReplaceAll(s.Command, "\\", "/")))) {
+				c.review.add("permission", rel, 0, "MCP 셸 실행", "허용한 명령과 실행 권한을 확인하세요.")
 			}
 			if s.Command != "npx" && s.Command != "npx.cmd" {
 				continue
@@ -115,18 +121,23 @@ func (c *fileChecks) mcp(rel string, data []byte, inventory bool) {
 	}
 }
 
+var requestPattern = regexp.MustCompile(`(?i)\b(curl|wget|invoke-webrequest|invoke-restmethod|fetch|requests\.(get|post)|axios\.(get|post))\b.*https?://`)
+
 var hintRules = []struct {
 	pattern *regexp.Regexp
 	msg     string
 }{
 	{regexp.MustCompile(`(?i)\b(curl|wget)\b.*https?://[^|]*\|\s*(ba)?sh\b`), "다운로드 결과를 셸에 전달하는 패턴입니다. 실행 전 출처와 무결성 검증을 확인하세요."},
-	{regexp.MustCompile(`(?i)\b(curl|wget|invoke-webrequest|invoke-restmethod|fetch|requests\.(get|post)|axios\.(get|post))\b.*https?://`), "HTTP 요청 코드가 있습니다. 대상 주소와 전송 데이터를 확인하세요."},
+	{requestPattern, "HTTP 요청 코드가 있습니다. 대상 주소와 전송 데이터를 확인하세요."},
 	{regexp.MustCompile(`(?i)(!\[[^\]]*\]\(|<(img|script|link|iframe)\b[^>]*(src|href)\s*=\s*["']?|url\(\s*["']?|@import\s+["'])(https?:)?//`), "원격 리소스 참조가 있습니다. 렌더링 시 네트워크가 필요한지 확인하세요."},
 	{regexp.MustCompile(`(^|[\s"';&|\x60])(npx\s+|uv\s+sync\b|pip3?\s+install\b|npm\s+(install|ci)\b)`), "패키지 설치·실행 구문입니다. 내부 미러나 로컬 캐시가 필요한지 확인하세요."},
 }
 
 func inspectFiles(ctx context.Context, root string, inventory bool, known map[string]bool) (fileChecks, error) {
-	var c fileChecks
+	return inspectWithReview(ctx, root, inventory, known, newReview(reviewRules{}, true), nil, nil)
+}
+func inspectWithReview(ctx context.Context, root string, inventory bool, known map[string]bool, v *scanReview, dirs, files []string) (fileChecks, error) {
+	c := fileChecks{review: v}
 	remaining := int64(32 << 20)
 	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -135,9 +146,7 @@ func inspectFiles(ctx context.Context, root string, inventory bool, known map[st
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if d.IsDir() && (d.Name() == "node_modules" || d.Name() == ".git") {
-			return filepath.SkipDir
-		}
+
 		if !d.Type().IsRegular() {
 			return nil
 		}
@@ -146,25 +155,58 @@ func inspectFiles(ctx context.Context, root string, inventory bool, known map[st
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if err := v.hash(ctx, p, rel, false); err != nil {
+			return err
+		}
+		if skipReview(rel, dirs, files) {
+			if known != nil {
+				known[rel] = true
+			}
+			v.add("excluded", rel, 0, "검사 제외 설정", "")
+			return nil
+		}
 		name := strings.ToLower(d.Name())
+		ext := path.Ext(name)
+		java := slices.Contains(javaArchiveExts, ext)
+		if java || ext == "" || slices.Contains([]string{".exe", ".dll", ".so", ".dylib", ".bin", ".node", ".pyd", ".sys"}, ext) || strings.Contains(name, ".so.") {
+			if err := c.binaryFile(p, rel, java); err != nil {
+				return err
+			}
+		}
+		if strings.Contains("/"+rel, "/.git/") || strings.Contains("/"+rel, "/node_modules/") && name != "package.json" {
+			return nil
+		}
+		meta := isMetadata(name)
 		project := slices.Contains([]string{".csproj", ".fsproj", ".vbproj"}, path.Ext(name))
 		manifest := name == "package.json"
 		mcp := name == "mcp.json" || name == ".mcp.json" || name == "claude_desktop_config.json"
 		python := strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt")
-		if inventory && !manifest && !mcp && path.Ext(name) == ".json" {
-			return c.sbom.read(p, rel, name)
+		if inventory && !manifest && !mcp && ext == ".json" {
+			before := c.sbom.files
+			missing := c.sbom.skipped + c.sbom.unknown
+			if err := c.sbom.read(p, rel, name, v); err != nil {
+				return err
+			}
+			if c.sbom.files != before {
+				if c.sbom.skipped+c.sbom.unknown > missing {
+					v.add("gap", rel, 0, "SBOM 일부 미확인", "형식, 패키지 URL과 버전을 확인하세요.")
+				}
+				return nil
+			}
 		}
-		if !project && !manifest && !mcp && !python && name != "dockerfile" && !slices.Contains([]string{".md", ".sh", ".bash", ".ps1", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".html", ".css", ".yaml", ".yml"}, path.Ext(name)) {
+		if !meta && !reviewTextName(name) && ext != ".json" && !project && !manifest && !mcp && !python && name != "dockerfile" && !slices.Contains([]string{".md", ".sh", ".bash", ".ps1", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".html", ".css", ".yaml", ".yml"}, path.Ext(name)) {
 			return nil
 		}
 		st, err := d.Info()
 		if err != nil {
 			return err
 		}
-		canAdd := inventory && !known[rel]
+		// Trivy may list only the application itself at package.json. That does not cover its dependencies.
+		canAdd := inventory && (manifest || !known[rel]) && !strings.Contains("/"+rel, "/node_modules/")
 		if st.Size() > 2<<20 || st.Size() > remaining {
 			c.skipped++
-			if canAdd && (project || manifest || mcp || python) {
+			v.add("gap", rel, 0, "추가 텍스트 검사 생략", "크기, 총량 또는 이진 형식을 확인하세요.")
+			if canAdd && (project || meta || mcp || python) {
 				c.incompleteInventory = true
 			}
 			return nil
@@ -176,9 +218,23 @@ func inspectFiles(ctx context.Context, root string, inventory bool, known map[st
 		}
 		if bytes.IndexByte(data, 0) >= 0 {
 			c.skipped++
-			if canAdd && (project || manifest || mcp || python) {
+			v.add("gap", rel, 0, "추가 텍스트 검사 생략", "크기, 총량 또는 이진 형식을 확인하세요.")
+			if canAdd && (project || meta || mcp || python) {
 				c.incompleteInventory = true
 			}
+			return nil
+		}
+		unresolved := c.unresolved
+		defer func() {
+			if c.unresolved > unresolved {
+				v.add("gap", rel, 0, fmt.Sprintf("버전 미확정 %d건", c.unresolved-unresolved), "잠금 파일 또는 설치된 패키지 목록을 함께 올려 주세요.")
+			}
+		}()
+		if meta {
+			c.metadata(rel, name, data, canAdd)
+		}
+		v.text(rel, name, data)
+		if strings.Contains("/"+rel, "/node_modules/") {
 			return nil
 		}
 		switch {

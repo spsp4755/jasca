@@ -60,9 +60,10 @@ var keepShut = append([]string{".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"
 
 // unpacked is what extractArchive left in dst.
 type unpacked struct {
-	files, jars int      // regular files, and the Java archives among them
-	skipped     int      // archives inside the upload that could not be opened and were left closed
-	images      []string // container image tars among the files, left as they are: Trivy reads them as images
+	skippedPaths []string
+	files, jars  int      // regular files, and the Java archives among them
+	skipped      int      // archives inside the upload that could not be opened and were left closed
+	images       []string // container image tars among the files, left as they are: Trivy reads them as images
 }
 
 // extractArchive puts an upload into dst the way Trivy can read it, in Go only. An archive is unpacked: zip (jar,
@@ -94,6 +95,11 @@ func extractArchive(ctx context.Context, archive, name, dst string, maxBytes int
 	if err != nil {
 		return u, err
 	}
+	for _, p := range x.skippedPaths {
+		if rel, e := filepath.Rel(x.root, p); e == nil {
+			u.skippedPaths = append(u.skippedPaths, filepath.ToSlash(rel))
+		}
+	}
 	u.skipped, u.images = x.skipped, x.images
 	err = filepath.WalkDir(x.root, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -110,10 +116,11 @@ func extractArchive(ctx context.Context, archive, name, dst string, maxBytes int
 
 // budget is shared by an upload and every archive inside it.
 type budget struct {
-	left    int64 // bytes still allowed
-	entries int
-	skipped int
-	images  []string
+	skippedPaths []string
+	left         int64 // bytes still allowed
+	entries      int
+	skipped      int
+	images       []string
 }
 
 type extractor struct {
@@ -236,6 +243,9 @@ func (x *extractor) nested(dir string, depth int) error {
 		}
 		if x.left = left; !errors.Is(err, errNotArchive) {
 			x.skipped++
+			if len(x.skippedPaths) < 100 {
+				x.skippedPaths = append(x.skippedPaths, p)
+			}
 		}
 	}
 	return nil

@@ -216,6 +216,7 @@ func (s *server) handleScanGet(w http.ResponseWriter, r *http.Request, c *reqCtx
 		return
 	}
 	var d scanDiff
+	var review json.RawMessage
 	// shortcut: not_covered reads today's status, so a finding whose exception ended after this scan counts too;
 	// store each scan's covered kinds if that ever matters.
 	err = s.db.QueryRow(ctx, `with prev as (select p.id from scans p join scans c on c.id = $1 and p.target_id = c.target_id
@@ -229,15 +230,16 @@ func (s *server) handleScanGet(w http.ResponseWriter, r *http.Request, c *reqCtx
 			(select count(*) from scan_findings o join findings f on f.id = o.finding_id and f.status = 'open'
 				where o.scan_id = (select id from prev) and o.finding_id not in (select finding_id from cur)
 				and o.finding_id not in (select finding_id from ch)),
-			(select id from prev)`, id).Scan(&d.New, &d.Fixed, &d.Unchanged, &d.NotCovered, &d.PreviousScanID)
+			(select id from prev),(select file_review from scans where id=$1)`, id).Scan(&d.New, &d.Fixed, &d.Unchanged, &d.NotCovered, &d.PreviousScanID, &review)
 	if err != nil {
 		writeInternal(w, "scan diff", err)
 		return
 	}
 	writeJSON(w, 200, struct {
 		scanView
-		Diff scanDiff `json:"diff"`
-	}{v, d})
+		Diff   scanDiff        `json:"diff"`
+		Review json.RawMessage `json:"review,omitempty"`
+	}{v, d, review})
 }
 
 func (s *server) handleScanFindings(w http.ResponseWriter, r *http.Request, c *reqCtx) {
