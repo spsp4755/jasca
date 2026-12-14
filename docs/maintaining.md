@@ -120,7 +120,7 @@ go run ./scripts/loadtest scans     # 서버 스캔 10건을 한꺼번에 올려
 
 1. `deploy/jasca.yaml`의 `image: jasca:vX.Y.Z`와 `Dockerfile`의 `ARG VERSION` 기본값, `CHANGELOG.md`(새 항목을 위에 추가), `RELEASE-NOTES.md`(**이번 버전만**)를 고치고 커밋합니다. 작업 트리가 깨끗해야 합니다.
 2. 개발용 PostgreSQL 컨테이너(`jasca-pg`, 기본 접속 `postgres://jasca:jasca-dev-pw@127.0.0.1:55440/jasca_release`)를 띄우고 `sh scripts/release.sh vX.Y.Z`를 실행합니다(Podman이면 `CONTAINER_ENGINE=podman`, 다른 DB는 `JASCA_TEST_DATABASE_URL`).
-3. 스크립트는 테스트와 이미지 빌드 후 ORAS와 curl로 Trivy DB 두 개와 KEV, EPSS를 받습니다. 미리 검증한 네 파일을 쓰려면 release/ 외부의 디렉터리를 JASCA_RELEASE_DATA_DIR로 지정하세요. release/에는 서비스 이미지와 jasca.yaml, 검사 데이터 네 개, 배포 가이드, 릴리스 노트, SHA256SUMS가 생성됩니다.
+3. 스크립트는 테스트와 이미지 빌드 후 ORAS와 curl로 Trivy DB 두 개와 KEV, EPSS를 받습니다. 미리 검증한 네 파일을 쓰려면 release/ 외부의 디렉터리를 JASCA_RELEASE_DATA_DIR로 지정하세요. release/에는 서비스 이미지와 jasca.yaml, 검사 데이터 네 개, 배포 가이드, 릴리스 노트, SHA256SUMS가 생성됩니다. 마지막으로 scripts/check-release-image.sh가 동봉한 DB로 최종 tar.gz를 오프라인 검사합니다. HIGH 또는 CRITICAL 탐지나 검사 오류가 발생하면 배포를 중단하고 원인을 해결한 뒤 다시 빌드합니다.
 4. push, 태그, `gh release create`(본문은 `RELEASE-NOTES.md`, 자산은 `release/*`)는 스크립트 밖에서 사람이 합니다.
 5. 릴리스 전에 `release/jasca.yaml`을 실제 형태(kind나 테스트 클러스터)로 띄워 `/readyz`, 로그인, 스캔 업로드 한 건을 확인하세요.
 6. PostgreSQL은 별도 운영합니다. 전용 서버 구축 예시는 deploy/postgres.Dockerfile과 deploy/postgres.yaml에 있습니다.

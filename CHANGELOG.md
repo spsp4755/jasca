@@ -1,5 +1,11 @@
 # 변경 이력
 
+## v1.8.1 - 2026-12-14
+
+내장 Trivy의 Zstandard 압축 해제 라이브러리에서 발견된 HIGH 취약점 [CVE-2026-116591](https://github.com/advisories/GHSA-fpmh-frq8-7rj8)을 수정했습니다. github.com/klauspost/compress를 v1.20.1에서 v1.20.5로 올렸습니다.
+
+배포 스크립트는 이제 동봉한 취약점 DB로 최종 서비스 이미지 파일을 검사합니다. HIGH 또는 CRITICAL이 탐지되면 릴리스 준비를 중단합니다.
+
 ## v1.8.0 - 2026-12-14
 
 파일 검사에서 **어떤 구성 요소를 확인했고 어디까지 검사했는지** 살펴볼 수 있습니다.

@@ -1,4 +1,4 @@
-# JASCA v1.8.0 — 폐쇄망 배포 / 데이터 보존
+# JASCA v1.8.1 — 폐쇄망 배포 / 데이터 보존
 
 ## 가장 중요한 점
 
@@ -18,7 +18,7 @@
 
 | 파일 | 용도 |
 |---|---|
-| jasca-v1.8.0.tar.gz | Linux/amd64 서비스 이미지 `jasca:v1.8.0`만 포함(Trivy 0.76.2 실행 파일 포함) |
+| jasca-v1.8.1.tar.gz | Linux/amd64 서비스 이미지 `jasca:v1.8.1`만 포함(Trivy 0.76.2 실행 파일 포함) |
 | jasca.yaml | Secret·ConfigMap·PVC·Deployment·Service·Ingress. 사내 PostgreSQL 접속 정보까지 이 파일 하나에 적습니다 |
 | db.tar.gz, javadb.tar.gz | 릴리스 날짜 기준 Trivy 취약점 DB와 Java DB. 설치 뒤 **관리 → Trivy DB**에서 올립니다(아래 "Trivy DB 오프라인 갱신"). 시간이 지났으면 새로 받으세요 |
 | known_exploited_vulnerabilities.json, epss_scores-current.csv.gz | 릴리스 날짜 기준 악용 정보(CISA KEV 목록, EPSS 점수). 선택 사항이며 설치 뒤 **관리 → Trivy DB → 악용 정보**에서 올립니다(아래 "악용 정보 오프라인 갱신") |
@@ -34,15 +34,15 @@
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS # 이번에 반입한 파일 검증
-podman load -i jasca-v1.8.0.tar.gz
-podman image inspect jasca:v1.8.0 --format '{{.Os}}/{{.Architecture}}'
+podman load -i jasca-v1.8.1.tar.gz
+podman image inspect jasca:v1.8.1 --format '{{.Os}}/{{.Architecture}}'
 ```
 
 **Podman load만으로 Kubernetes containerd에 이미지가 등록되지는 않습니다.** 실행 가능한 모든 워커의 실제 CRI에 반입하세요.
 
 ```sh
 # 일반 containerd
-sudo ctr -n k8s.io images import jasca-v1.8.0.tar.gz
+sudo ctr -n k8s.io images import jasca-v1.8.1.tar.gz
 # k3s는 sudo k3s ctr images import, RKE2는 해당 런타임의 socket/ctr 사용.
 ```
 

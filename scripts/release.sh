@@ -13,7 +13,8 @@ grep -Fq "image: jasca:v" deploy/jasca.yaml || { echo "deploy/jasca.yaml has no 
 sh scripts/check-forbidden.sh
 export JASCA_TEST_DATABASE_URL=${JASCA_TEST_DATABASE_URL:-postgres://jasca:jasca-dev-pw@127.0.0.1:55440/jasca_release}
 "$ENGINE" exec jasca-pg createdb -U jasca jasca_release 2>/dev/null || true
-go vet ./... && go test ./...
+go vet ./...
+go test ./...
 (cd web && npm ci && npm run build)
 sh scripts/check-forbidden.sh # again: the fresh web/dist is what the binary embeds (the image grep skips binaries)
 rm -rf release && mkdir release
@@ -23,4 +24,5 @@ sh scripts/check-forbidden.sh "jasca:$TAG"
 sed "s#image: jasca:v[0-9][^ ]*#image: jasca:$TAG#; s#^\# JASCA v[0-9][^ ]*#\# JASCA $TAG#" deploy/jasca.yaml > release/jasca.yaml
 cp DEPLOY-OFFLINE.md RELEASE-NOTES.md release/
 sh scripts/release-data.sh "$TAG"
+sh scripts/check-release-image.sh "$TAG"
 ls -l release
