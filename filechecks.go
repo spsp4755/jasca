@@ -23,6 +23,8 @@ type fileHint struct {
 	Message string `json:"message"`
 }
 
+const maxExtraPackages = 10_000
+
 type fileChecks struct {
 	hints                       []fileHint
 	packages                    []trivy.Package
@@ -45,7 +47,7 @@ var (
 )
 
 func (c *fileChecks) pin(rel, name, version string) {
-	if len(c.packages) >= 10000 {
+	if len(c.packages) >= maxExtraPackages {
 		c.incompleteInventory = true
 		return
 	}
@@ -144,10 +146,11 @@ func inspectFiles(ctx context.Context, root string, inventory bool, known map[st
 		}
 		rel = filepath.ToSlash(rel)
 		name := strings.ToLower(d.Name())
+		project := slices.Contains([]string{".csproj", ".fsproj", ".vbproj"}, path.Ext(name))
 		manifest := name == "package.json"
 		mcp := name == "mcp.json" || name == ".mcp.json" || name == "claude_desktop_config.json"
 		python := strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt")
-		if !manifest && !mcp && !python && name != "dockerfile" && !slices.Contains([]string{".md", ".sh", ".bash", ".ps1", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".html", ".css", ".yaml", ".yml"}, path.Ext(name)) {
+		if !project && !manifest && !mcp && !python && name != "dockerfile" && !slices.Contains([]string{".md", ".sh", ".bash", ".ps1", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".html", ".css", ".yaml", ".yml"}, path.Ext(name)) {
 			return nil
 		}
 		st, err := d.Info()
@@ -157,7 +160,7 @@ func inspectFiles(ctx context.Context, root string, inventory bool, known map[st
 		canAdd := inventory && !known[rel]
 		if st.Size() > 2<<20 || st.Size() > remaining {
 			c.skipped++
-			if canAdd && (manifest || mcp || python) {
+			if canAdd && (project || manifest || mcp || python) {
 				c.incompleteInventory = true
 			}
 			return nil
@@ -169,12 +172,17 @@ func inspectFiles(ctx context.Context, root string, inventory bool, known map[st
 		}
 		if bytes.IndexByte(data, 0) >= 0 {
 			c.skipped++
-			if canAdd && (manifest || mcp || python) {
+			if canAdd && (project || manifest || mcp || python) {
 				c.incompleteInventory = true
 			}
 			return nil
 		}
 		switch {
+		case project:
+			if canAdd && !known[path.Join(path.Dir(rel), "packages.lock.json")] {
+				c.projectReferences(rel, data)
+			}
+			return nil
 		case mcp:
 			c.mcp(rel, data, canAdd)
 			return nil
@@ -202,7 +210,7 @@ func inspectFiles(ctx context.Context, root string, inventory bool, known map[st
 			}
 			if python {
 				if canAdd {
-					if m := pythonPin.FindSubmatch(b); m != nil && len(m[1]) <= 214 && len(m[2]) <= 128 && len(c.packages) < 10000 {
+					if m := pythonPin.FindSubmatch(b); m != nil && len(m[1]) <= 214 && len(m[2]) <= 128 && len(c.packages) < maxExtraPackages {
 						c.packages = append(c.packages, trivy.Package{Name: string(m[1]), Version: string(m[2]), Ecosystem: "pypi", Path: rel})
 					} else {
 						c.unresolved++
@@ -230,7 +238,7 @@ func (c fileChecks) warnings() []string {
 	if c.unresolved > 0 {
 		out = append(out, fmt.Sprintf("추가 의존성 검사에서 %d개 항목의 버전을 확정하지 못했습니다. 잠금 파일이나 설치된 패키지 목록을 함께 올려 주세요.", c.unresolved))
 	}
-	if c.incompleteInventory && len(c.packages) >= 10000 {
+	if c.incompleteInventory && len(c.packages) >= maxExtraPackages {
 		out = append(out, "추가 패키지 검사 한도 10,000개에 도달했습니다.")
 	}
 	if c.hidden > 0 {

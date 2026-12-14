@@ -17,6 +17,7 @@
 |---|---|
 | package.json | 같은 폴더에 인식 가능한 잠금 파일이 없을 때 dependencies, devDependencies, optionalDependencies의 고정 버전 |
 | requirements*.txt | requests==2.0.0처럼 숫자 버전이 고정된 단순 항목 |
+| .csproj, .fsproj, .vbproj | 같은 디렉터리의 packages.lock.json에서 이미 패키지를 식별했다면 해당 목록을 사용한다. 그 외에는 PackageReference의 Version 속성 또는 하위 요소가 [12.0.1]처럼 정확한 버전인 경우만 추가한다. 최소 버전, 범위, 변수는 미확정으로 표시한다. 빌드 조건은 평가하지 않는다. |
 | .mcp.json, mcp.json, claude_desktop_config.json | mcpServers 또는 servers에서 npx나 npx.cmd가 실행하는 패키지의 고정 버전. 예를 들어 args가 ["-y", "@org/tool@1.2.3"]인 경우 |
 
 선언된 버전은 설치된 버전과 다를 수 있다. 범위나 태그에서 버전을 추측하지 않는다. 추가 의존성 검사에 미확정 항목이 남으면 이번 검사에서 사라진 기존 Trivy 취약점을 자동 해결하지 않는다.
