@@ -474,14 +474,17 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 		if err != nil {
 			return err
 		}
+		checks.packages = checks.sbom.excludeScanned(rep, checks.packages)
 		if len(found) > 0 {
 			notes = append(notes, fmt.Sprintf(noteIdentified, len(found), identifiedBy(found)))
 		}
 		if len(checks.packages) > 0 {
 			notes = append(notes, fmt.Sprintf("의존성 파일과 설정에 고정된 패키지 %d개를 추가로 대조했습니다. 선언한 버전은 실제 설치 버전과 다를 수 있습니다.", len(checks.packages)))
 		}
-		if len(found)+len(checks.packages) > 0 {
-			bom, err := trivy.CycloneDX(append(found, checks.packages...))
+		combined, partial := checks.sbom.supplement(rep, append(found, checks.packages...), &notes, &warnings)
+		checks.incompleteInventory = checks.incompleteInventory || partial
+		if len(combined) > 0 {
+			bom, err := trivy.CycloneDX(combined)
 			if err != nil {
 				return err
 			}

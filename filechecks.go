@@ -26,6 +26,7 @@ type fileHint struct {
 const maxExtraPackages = 10_000
 
 type fileChecks struct {
+	sbom                        bundledSBOM
 	hints                       []fileHint
 	packages                    []trivy.Package
 	skipped, unresolved, hidden int
@@ -150,6 +151,9 @@ func inspectFiles(ctx context.Context, root string, inventory bool, known map[st
 		manifest := name == "package.json"
 		mcp := name == "mcp.json" || name == ".mcp.json" || name == "claude_desktop_config.json"
 		python := strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt")
+		if inventory && !manifest && !mcp && path.Ext(name) == ".json" {
+			return c.sbom.read(p, rel, name)
+		}
 		if !project && !manifest && !mcp && !python && name != "dockerfile" && !slices.Contains([]string{".md", ".sh", ".bash", ".ps1", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".html", ".css", ".yaml", ".yml"}, path.Ext(name)) {
 			return nil
 		}

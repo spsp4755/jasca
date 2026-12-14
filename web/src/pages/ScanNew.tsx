@@ -22,7 +22,7 @@ const NEW = "__new__";
 const LAST_PROJECT = "jasca.scan.project";
 type Kind = "fs" | "image";
 const KIND_TEXT: Record<Kind, [string, string]> = {
-  fs: ["소스 코드·패키지", "압축 파일(zip, tar.gz, 7z 등), 설치 파일(msi, rpm, deb), JAR, 실행 파일, 스크립트, MCP 설정"],
+  fs: ["소스 코드·패키지", "압축 파일(zip, tar.gz, 7z 등), 설치 파일(msi, rpm, deb), JAR, 실행 파일, 스크립트, MCP 설정, CycloneDX JSON SBOM"],
   image: ["컨테이너 이미지", "docker save 또는 podman save로 만든 tar"],
 };
 // how to make each kind of file: [title, where to run it, command, what gets read]
@@ -440,8 +440,8 @@ function UploadTab({ projects, loaded }: { projects: Project[]; loaded: boolean 
           onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={drop}>
           {multi ? <><Icon name="fileText" size={20} /><span><strong>파일 {batch.length}개</strong> <span className="muted num">{fmtSize(batch.reduce((n, b) => n + b.file.size, 0))}</span></span><span className="dropzone-change">더 추가</span></>
             : file ? <><Icon name="fileText" size={20} /><span><strong>{file.name}</strong> <span className="muted num">{fmtSize(file.size)}</span></span><span className="dropzone-change">바꾸기</span></>
-            : <><strong>파일을 여기에 끌어다 놓거나 눌러서 고르세요</strong><span className="muted">압축 파일(zip·tar.gz·7z 등), 설치 파일(msi·rpm·deb), JAR·실행 파일, 스크립트, MCP 설정 또는 docker save로 만든 이미지 tar{maxMB ? ` · 최대 ${fmtLimit(maxMB)}` : ""}</span>
-                <span className="muted">여러 개를 한 번에 고르면 파일마다 따로 검사합니다</span></>}
+            : <><strong>파일을 여기에 끌어다 놓거나 눌러서 고르세요</strong><span className="muted">압축 파일(zip·tar.gz·7z 등), 설치 파일(msi·rpm·deb), JAR·실행 파일, 스크립트, MCP 설정, CycloneDX JSON SBOM 또는 docker save로 만든 이미지 tar{maxMB ? ` · 최대 ${fmtLimit(maxMB)}` : ""}</span>
+                <span className="muted">파일과 SBOM을 함께 검사하려면 ZIP으로 묶으세요. 여러 파일을 선택하면 각각 따로 검사합니다</span></>}
           <input ref={input} type="file" multiple hidden aria-hidden="true" tabIndex={-1} onChange={(e) => void pick(e.target.files)} />
         </div>
         {(fileErr || (tried && errs.file)) && <p id="scan-file-err" className="field-err" role="alert">{fileErr || errs.file}</p>}

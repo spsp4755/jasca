@@ -22,6 +22,18 @@
 
 선언된 버전은 설치된 버전과 다를 수 있다. 범위나 태그에서 버전을 추측하지 않는다. 추가 의존성 검사에 미확정 항목이 남으면 이번 검사에서 사라진 기존 Trivy 취약점을 자동 해결하지 않는다.
 
+## SBOM을 활용하는 방법
+
+SBOM은 소프트웨어를 구성하는 패키지와 버전을 기록한 목록이다. 공급사에서 받은 제품과 같은 빌드의 CycloneDX JSON을 사용한다. 기존 CI 보고서 API로도 CycloneDX JSON을 올릴 수 있다.
+
+- **목록만 검사**하려면 소스 코드·패키지에서 SBOM JSON을 올린다.
+- **파일 검사와 합치려면** 앱과 SBOM을 같은 ZIP에 넣는다. 예를 들어 app.exe와 bom.json을 함께 넣으면 실행 파일에서 찾지 못한 라이브러리를 목록으로 보완한다. 두 파일을 화면에서 따로 선택하면 별도 스캔으로 처리한다.
+- **결과 확인**에서 SBOM 추가 항목과 중복 제외 수를 확인한다. 같은 생태계·이름·버전이 이미 인벤토리에 있으면 SBOM에서 다시 추가하지 않는다. 버전이 다르면 둘 다 검사할 수 있다. SBOM이 실제 설치 파일과 일치하는지 인증하지 않는다.
+
+추가 검사기는 bom.json, sbom.json, *.cdx.json, *.cyclonedx.json 및 첫 4 KiB에 형식 표시가 있는 일반 JSON을 읽는다. 파일당 16 MiB, 합계 32 MiB까지 처리한다. 라이브러리 취약점 검사를 켜야 하며 추가 패키지 한도는 다른 의존성 파일과 공유한다.
+
+CycloneDX 최상위 components의 library와 framework 중 이름, 버전, 버전이 포함된 PURL이 일치하는 npm, PyPI, Go, Maven, Cargo, NuGet, RubyGems, Composer 패키지를 보완한다. 예를 들어 lodash 4.17.15의 PURL은 pkg:npm/lodash@4.17.15다. OS 패키지, 하위 구성 트리, SPDX, XML은 이 추가 검사 범위에서 제외한다. 손상된 문서나 대조하지 못한 라이브러리가 있으면 경고하고 이번 스캔에서 이전 Trivy 취약점의 자동 해결을 보류한다.
+
 ## 코드 검토 범위
 
 Markdown(SKILL.md 포함), 셸, PowerShell, Python, JavaScript, TypeScript, HTML, CSS, YAML, Dockerfile, package.json에서 HTTP 요청, 원격 리소스, 패키지 설치, 내려받은 내용을 셸에 전달하는 패턴을 찾는다. MCP 설정에서는 서버 주소 지정과 npx 실행을 확인한다. 검토 메시지에는 원문 명령, URL, 환경변수 값을 복사하지 않는다.
