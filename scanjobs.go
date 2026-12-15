@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,7 @@ func (s *server) scanJobRoutes() {
 }
 
 type scanJobPayload struct {
+	Digest string `json:"digest,omitempty"`
 	Kind   string `json:"kind"`           // fs | image
 	File   string `json:"file,omitempty"` // the upload's own name: a file that is no archive is scanned under it
 	Target string `json:"target"`
@@ -133,7 +135,9 @@ func (s *server) handleScanJobCreate(w http.ResponseWriter, r *http.Request, c *
 				writeInternal(w, "scan job: create upload", err)
 				return
 			}
-			size, err = io.Copy(f, io.LimitReader(part, max+1))
+			h := sha256.New()
+			size, err = io.Copy(io.MultiWriter(f, h), io.LimitReader(part, max+1))
+			p.Digest = fmt.Sprintf("%x", h.Sum(nil))
 			if cerr := f.Close(); err == nil {
 				err = cerr
 			}
@@ -179,12 +183,20 @@ func (s *server) handleScanJobCreate(w http.ResponseWriter, r *http.Request, c *
 		badRequest(w, "스캔할 파일(file)을 올리세요.")
 		return
 	}
-	var scanID int64
+	var scanID, active int64
 	err = s.tx(ctx, func(tx pgx.Tx) error {
 		var targetID int64
 		if err := tx.QueryRow(ctx, `insert into targets(project_id, kind, name) values($1, $2, $3)
 			on conflict (project_id, kind, name) do update set kind = excluded.kind returning id`,
 			c.Project.ID, p.Kind, p.Target).Scan(&targetID); err != nil {
+			return err
+		}
+		// The target upsert serializes simultaneous submits. Never reuse a completed scan
+		// or a different user's job (cancellation, DB and policy semantics).
+		if err := tx.QueryRow(ctx, `select coalesce(max(s.id),0) from scans s join jobs j on j.scan_id=s.id
+  where s.target_id=$1 and s.created_by_user=$2 and s.status in ('queued','running')
+  and j.kind='server_scan' and j.payload->>'digest'=$3 and j.payload->>'file'=$4
+  and coalesce(j.payload->>'ref','')=$5`, targetID, c.User.ID, p.Digest, p.File, p.Ref).Scan(&active); err != nil || active != 0 {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `insert into scans(project_id, target_id, source, format, status, created_by_user)
@@ -201,6 +213,10 @@ func (s *server) handleScanJobCreate(w http.ResponseWriter, r *http.Request, c *
 			os.RemoveAll(s.workDir(scanID))
 		}
 		writeInternal(w, "scan job: create", err)
+		return
+	}
+	if active != 0 {
+		writeJSON(w, 200, map[string]any{"scan_id": active, "duplicate": true})
 		return
 	}
 	s.audit(ctx, c, "scan.job", &c.Project.ID, p.Kind+":"+p.Target, map[string]any{"scan_id": scanID, "bytes": size})
@@ -331,6 +347,9 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 	review := newReview(rules, slices.Contains(opts.Scanners, "secret"))
 	if err := review.hash(ctx, input, p.File, true); err != nil {
 		return err
+	}
+	if p.Digest != "" && p.Digest != review.Digest {
+		return &archiveError{"대기 중 파일이 변경되어 검사를 중단했습니다. 원본을 다시 올려 주세요."}
 	}
 	var up unpacked
 	if p.Kind == "fs" {
@@ -478,6 +497,11 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 		if err != nil {
 			return err
 		}
+		review.reconcile(checks.sbom, rep.Packages, found, checks.packages)
+		if diff := review.Inventory; diff != nil && diff.Different > 0 {
+			warnings = append(warnings, fmt.Sprintf("파일과 SBOM의 패키지 버전이 %d개 다릅니다. 실제 설치 버전을 확인하세요.", diff.Different))
+			checks.incompleteInventory = true
+		}
 		checks.packages = checks.sbom.excludeScanned(rep, checks.packages)
 		if len(found) > 0 {
 			notes = append(notes, fmt.Sprintf(noteIdentified, len(found), identifiedBy(found)))
@@ -520,38 +544,46 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 		if err != nil {
 			return err
 		}
-		iout, err := os.Create(filepath.Join(work, fmt.Sprintf("image-%d.json", i)))
-		if err != nil {
-			return err
-		}
-		defer iout.Close()
-		if err := runImage(img, iout); errors.Is(err, trivy.ErrInput) {
-			up.skipped++
-			review.add("gap", filepath.ToSlash(rel), 0, "이미지 분석 실패", "")
-			continue
-		} else if err != nil {
-			if ctx.Err() != nil {
+		// Close each temporary report before opening the next image in a large bundle.
+		if err := func() error {
+			iout, err := os.Create(filepath.Join(work, fmt.Sprintf("image-%d.json", i)))
+			if err != nil {
 				return err
 			}
-			return fmt.Errorf("%w: %w", errTrivyRun, err)
-		}
-		// Trivy names its results after the path it was given: the server's work directory stays out of the report
-		b, err := os.ReadFile(iout.Name())
-		if err == nil {
-			err = os.WriteFile(iout.Name(), bytes.ReplaceAll(b, []byte(input+string(filepath.Separator)), nil), 0o644)
-		}
-		if err != nil {
-			return err
-		}
-		if err := more(iout, func(r *formats.Report) map[string]bool {
-			r.Under(filepath.ToSlash(rel))
-			// shortcut: one operating system per target, so the recheck looks the OS packages of a second image with
-			// another OS up under the first one's; store the OS per package when bundles with mixed images are common.
-			if rep.Merge(r); rep.OS == nil {
-				rep.OS = r.OS
+			defer iout.Close()
+			if err := runImage(img, iout); errors.Is(err, trivy.ErrInput) {
+				up.skipped++
+				review.mark(filepath.ToSlash(rel), failed)
+				review.add("gap", filepath.ToSlash(rel), 0, "이미지 분석 실패", "")
+				return nil
+			} else if err != nil {
+				if ctx.Err() != nil {
+					return err
+				}
+				return fmt.Errorf("%w: %w", errTrivyRun, err)
+			}
+			// Trivy names its results after the path it was given: the server's work directory stays out of the report
+			b, err := os.ReadFile(iout.Name())
+			if err == nil {
+				err = os.WriteFile(iout.Name(), bytes.ReplaceAll(b, []byte(input+string(filepath.Separator)), nil), 0o644)
+			}
+			if err != nil {
+				return err
+			}
+			if err := more(iout, func(r *formats.Report) map[string]bool {
+				review.mark(filepath.ToSlash(rel), inspected)
+				r.Under(filepath.ToSlash(rel))
+				// shortcut: one operating system per target, so the recheck looks the OS packages of a second image with
+				// another OS up under the first one's; store the OS per package when bundles with mixed images are common.
+				if rep.Merge(r); rep.OS == nil {
+					rep.OS = r.OS
+				}
+				return nil
+			}); err != nil {
+				return err
 			}
 			return nil
-		}); err != nil {
+		}(); err != nil {
 			return err
 		}
 	}
@@ -589,6 +621,13 @@ func (s *server) serverScan(ctx context.Context, j *job, projectID int64, p scan
 	}
 	if jopts.NoJavaDB && up.jars > 0 {
 		review.add("gap", "", 0, fmt.Sprintf("Java 아카이브 %d개", up.jars), "Java DB 설치 후 다시 검사하세요.")
+	}
+	if jopts.NoJavaDB {
+		for rel := range review.paths {
+			if slices.Contains(javaArchiveExts, strings.ToLower(filepath.Ext(rel))) {
+				review.mark(rel, partial)
+			}
+		}
 	}
 	review.finish(rep, checks, up, warnings, slices.Contains(opts.Scanners, "vuln"))
 	if review.denied {

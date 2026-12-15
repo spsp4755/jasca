@@ -14,7 +14,7 @@ export default function FileHints({ hints }: { hints: ScanDetail["summary"]["fil
   return (
     <details className="panel" open={hints.length <= 3} style={{ padding: "1rem", overflowWrap: "anywhere" }}>
       <summary style={{ cursor: "pointer" }}><strong>코드 검토 {hints.length}건</strong></summary>
-      <p className="muted">파일에서 찾은 구문입니다. 실제 통신이나 실행 여부는 확인하지 않았으며 취약점 수와 정책 판정에서 제외됩니다.</p>
+      <p className="muted">패턴 일치로 찾은 구문입니다. 실제 통신이나 실행 여부는 확인하지 않았으며 취약점 수와 정책 판정에서 제외됩니다.</p>
       <ul>
         {hints.map((h, i) => <li key={i}><code>{h.path}{h.line ? `:${h.line}` : ""}</code> {h.message}</li>)}
       </ul>

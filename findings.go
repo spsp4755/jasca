@@ -83,7 +83,8 @@ func (s *server) upsertFindings(ctx context.Context, tx pgx.Tx, projectID, targe
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `insert into scan_findings(scan_id, finding_id) select $1, unnest($2::bigint[]) on conflict do nothing`, scanID, all); err != nil {
+	if _, err := tx.Exec(ctx, `insert into scan_findings(scan_id, finding_id, observed_version, observed_fix, observed_severity)
+ select $1, id, pkg_version, fixed_version, severity from findings where id=any($2::bigint[]) on conflict do nothing`, scanID, all); err != nil {
 		return nil, err
 	}
 	_, err = tx.Exec(ctx, `insert into scan_changes(scan_id, finding_id, change) select $1, unnest($2::bigint[]), 'new'`, scanID, newIDs)
@@ -342,7 +343,14 @@ func (s *server) writeFindings(w http.ResponseWriter, r *http.Request, u *user, 
 	// The page's ids first, on the narrow findings rows (the conditions and sort keys name only f and vi), then the
 	// full rows of just that page: sorting every matching row already joined to its target, project and details
 	// took 0.8 s for 890k open findings, this takes 0.1 s.
-	rows, _ := s.db.Query(ctx, findingCols+`where f.id in (select f.id from findings f`+intelJoin+`where `+f.sql()+order+
+	cols := findingCols
+	// Keep current triage state, but show package versions as they were observed.
+	if scan := r.PathValue("id"); scan != "" && r.URL.Query().Get("change") != "fixed" {
+		f.args = append(f.args, pathID(r))
+		cols = strings.Replace(cols, "f.pkg_version, f.fixed_version", "coalesce(obs.observed_version,f.pkg_version), coalesce(obs.observed_fix,f.fixed_version)", 1)
+		cols += fmt.Sprintf(" left join scan_findings obs on obs.finding_id=f.id and obs.scan_id=$%d ", len(f.args))
+	}
+	rows, _ := s.db.Query(ctx, cols+`where f.id in (select f.id from findings f`+intelJoin+`where `+f.sql()+order+
 		` limit `+strconv.Itoa(limit)+`)`+order, f.args...)
 	items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[findingView])
 	if err != nil {

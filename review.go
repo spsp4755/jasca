@@ -66,15 +66,20 @@ type evidence struct {
 	Detail string `json:"detail,omitempty"`
 }
 type scanReview struct {
-	Digest         string         `json:"sha256"`
-	Files          int            `json:"files"`
-	Text           int            `json:"text"`
-	Skipped        int            `json:"skipped"`
-	Unknown        int            `json:"unknown"`
-	Hidden         int            `json:"hidden"`
-	State          string         `json:"state"`
-	Counts         map[string]int `json:"counts"`
-	Items          []evidence     `json:"items"`
+	Digest         string          `json:"sha256"`
+	Files          int             `json:"files"`
+	Text           int             `json:"text"`
+	Skipped        int             `json:"skipped"`
+	Unknown        int             `json:"unknown"`
+	Hidden         int             `json:"hidden"`
+	State          string          `json:"state"`
+	Counts         map[string]int  `json:"counts"`
+	Items          []evidence      `json:"items"`
+	Coverage       map[string]int  `json:"file_coverage,omitempty"`
+	Inventory      *inventoryCheck `json:"inventory,omitempty"`
+	paths          map[string]fileState
+	bomPaths       map[string]bool
+	sources        map[coordinate]string
 	rules          reviewRules
 	blocked, hosts map[string]bool
 	expected       map[string]string
@@ -83,7 +88,7 @@ type scanReview struct {
 }
 
 func newReview(r reviewRules, secrets bool) *scanReview {
-	v := &scanReview{rules: r, secrets: secrets, Counts: map[string]int{}, Items: []evidence{}, blocked: map[string]bool{}, expected: map[string]string{}, hosts: map[string]bool{}}
+	v := &scanReview{paths: map[string]fileState{}, bomPaths: map[string]bool{}, rules: r, secrets: secrets, Counts: map[string]int{}, Items: []evidence{}, blocked: map[string]bool{}, expected: map[string]string{}, hosts: map[string]bool{}}
 	for _, h := range r.BlockedHashes {
 		v.blocked[strings.ToLower(h)] = true
 	}
@@ -111,6 +116,14 @@ func displayText(s string, max int) string {
 }
 
 func (v *scanReview) add(kind, rel string, line int, value, detail string) {
+	switch kind {
+	case "gap":
+		v.mark(rel, partial)
+	case "excluded":
+		v.mark(rel, excluded)
+	case "binary", "plugin", "artifact":
+		v.mark(rel, inspected)
+	}
 	v.Counts[kind]++
 	limit := 100
 	if kind == "file" || kind == "package" {
@@ -126,6 +139,7 @@ func (v *scanReview) add(kind, rel string, line int, value, detail string) {
 func (v *scanReview) hash(ctx context.Context, file, rel string, upload bool) error {
 	if !upload {
 		v.Files++
+		v.paths[rel] = unsupported
 		if len(v.blocked) == 0 && v.expected[path.Base(rel)] == "" && v.Files > 500 {
 			v.add("file", rel, 0, "", "")
 			return nil
@@ -158,6 +172,7 @@ func (v *scanReview) hash(ctx context.Context, file, rel string, upload bool) er
 	if !upload && digest == v.Digest && v.Files == 1 {
 		return nil
 	}
+
 	if v.blocked[digest] {
 		v.denied = true
 		v.add("hash", rel, 0, "차단 해시 일치", digest)
@@ -175,24 +190,32 @@ func (v *scanReview) hash(ctx context.Context, file, rel string, upload bool) er
 
 func (v *scanReview) finish(rep *formats.Report, checks fileChecks, up unpacked, warnings []string, enabled bool) {
 	for _, rel := range up.skippedPaths {
+		v.mark(rel, failed)
 		v.add("gap", rel, 0, "압축 해제 실패", "내부 파일, 해시 및 의존성을 확인하지 못했습니다.")
 	}
 	v.Skipped = up.skipped + checks.skipped + checks.sbom.skipped
 	v.Unknown = checks.unresolved + checks.sbom.unknown
 	for _, p := range rep.Packages {
-		v.add("package", p.Path, 0, p.Name+" "+p.Version, p.Ecosystem)
+		v.mark(p.Path, inspected)
+		source := v.sources[packageKey(p.Ecosystem, p.Name, p.Version)]
+		if source == "" {
+			source = "scanner"
+		}
+		v.add("package", p.Path, 0, p.Name+" "+p.Version, p.Ecosystem+" · "+map[string]string{"scanner": "엔진 식별", "manifest": "파일 선언", "inferred": "버전 추정", "sbom": "SBOM 선언"}[source])
 	}
 	for _, f := range rep.Findings {
+		v.mark(f.Location, inspected)
 		if f.Kind == "secret" {
 			v.add("secret", f.Location, 0, f.RuleID, "Trivy 탐지 · 결과에서 위치를 확인하세요.")
 		}
 	}
+	v.tally()
 	switch {
 	case !enabled:
 		v.State = "disabled"
 	case len(rep.Packages) == 0 && !slices.ContainsFunc(rep.Findings, func(f formats.Finding) bool { return f.Kind == "vuln" }):
 		v.State = "unknown"
-	case len(warnings) > 0 || v.Counts["gap"] > 0 || v.Counts["excluded"] > 0:
+	case v.Coverage["unsupported"] > 0 || len(warnings) > 0 || v.Counts["gap"] > 0 || v.Counts["excluded"] > 0:
 		v.State = "partial"
 	default:
 		v.State = "checked"

@@ -163,7 +163,7 @@ func (b *bundledSBOM) supplement(r *formats.Report, extra []trivy.Package, notes
 				format = "CycloneDX·SPDX"
 			}
 		}
-		*notes = append(*notes, fmt.Sprintf("%s SBOM %d개에서 패키지 %d개를 추가했습니다(중복 %d개 제외). 목록에 적힌 버전이 실제 파일과 일치하는지는 확인하지 않았습니다.", format, b.files-b.skipped, added, duplicates))
+		*notes = append(*notes, fmt.Sprintf("%s SBOM %d개에서 패키지 %d개를 추가했습니다(중복 %d개 제외). 대조 결과는 파일 분석에서 확인하세요.", format, b.files-b.skipped, added, duplicates))
 	}
 	if b.skipped+b.unknown > 0 {
 		*warnings = append(*warnings, fmt.Sprintf("SBOM 파일 %d개와 구성 요소 %d개를 추가 대조하지 못했습니다. CycloneDX 또는 SPDX 2.x JSON 형식과 크기, 라이브러리 이름·버전·패키지 URL(PURL)을 확인하세요.", b.skipped, b.unknown))
@@ -174,6 +174,10 @@ func (b *bundledSBOM) supplement(r *formats.Report, extra []trivy.Package, notes
 
 func packageKey(eco, name, version string) [3]string {
 	switch eco {
+	case "rust":
+		eco = "cargo"
+	case "rubygems":
+		eco = "gem"
 	case "pip":
 		eco = "pypi"
 	case "gomod", "go":

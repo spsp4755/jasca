@@ -188,6 +188,8 @@ func inspectWithReview(ctx context.Context, root string, inventory bool, known m
 				return err
 			}
 			if c.sbom.files != before {
+				v.bomPaths[rel] = true
+				v.mark(rel, inspected)
 				if c.sbom.skipped+c.sbom.unknown > missing {
 					v.add("gap", rel, 0, "SBOM 일부 미확인", "형식, 패키지 URL과 버전을 확인하세요.")
 				}
@@ -224,8 +226,13 @@ func inspectWithReview(ctx context.Context, root string, inventory bool, known m
 			}
 			return nil
 		}
+		v.mark(rel, inspected)
+		skipped := c.skipped
 		unresolved := c.unresolved
 		defer func() {
+			if c.skipped > skipped {
+				v.add("gap", rel, 0, "파일 해석 일부 실패", "형식을 확인하세요.")
+			}
 			if c.unresolved > unresolved {
 				v.add("gap", rel, 0, fmt.Sprintf("버전 미확정 %d건", c.unresolved-unresolved), "잠금 파일 또는 설치된 패키지 목록을 함께 올려 주세요.")
 			}

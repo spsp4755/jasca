@@ -48,7 +48,7 @@ function uploadJob(key: string, form: FormData, onProgress: (pct: number) => voi
       let body: { error?: string; message?: string } & Partial<ScanJobCreated> = {};
       try { body = JSON.parse(x.responseText); } catch { /* proxy error page */ }
       if (x.status === 401) location.assign(loginUrl());
-      if (x.status >= 200 && x.status < 300 && body.scan_id) resolve({ scan_id: body.scan_id });
+      if (x.status >= 200 && x.status < 300 && body.scan_id) resolve({ scan_id: body.scan_id, duplicate: body.duplicate });
       else reject(new ApiError(x.status, body.error || `http_${x.status}`, body.message || (x.status === 413 ? "파일이 너무 큽니다." : `업로드하지 못했습니다. (${x.status})`)));
     };
     x.send(form);
@@ -105,7 +105,7 @@ type Item = { file: File; target: string; ref: string; kind: Kind };
 const CANCELED = "업로드를 취소했습니다.";
 
 /** startedAt: when the upload finished and the wait for the server began (the upload has its own percentage). */
-type Run = { file: string; target: string; projectKey: string; projectName: string; pct: number; scanId: number | null; startedAt: number; error?: string };
+type Run = { duplicate?: boolean; file: string; target: string; projectKey: string; projectName: string; pct: number; scanId: number | null; startedAt: number; error?: string };
 
 /** Upload → scan → result, in place of the form while a run is going. */
 function ScanRun({ run, onCancelUpload, onAgain, onEdit }: { run: Run; onCancelUpload: () => void; onAgain: () => void; onEdit: () => void }) {
@@ -143,6 +143,7 @@ function ScanRun({ run, onCancelUpload, onAgain, onEdit }: { run: Run; onCancelU
         <span className="panel-meta">{run.file} · {run.projectName} 프로젝트에 저장</span>
       </div>
       <div className="panel-body stack">
+        {run.duplicate && <p role="status">동일한 파일의 진행 중인 검사 #{run.scanId}에 연결했습니다.</p>}
         {!failed && !canceled && s?.status !== "done" && (
           <>
             <ol className="scan-steps" role="status" aria-label="스캔 진행 상황">
@@ -226,7 +227,7 @@ function BatchRow({ run, waiting }: { run: Run; waiting: boolean }) {
   return (
     <li>
       <span className="scan-batch-name">
-        <strong>{run.target}</strong>
+        <strong>{run.target}</strong>{run.duplicate && <small>진행 중인 검사 재사용</small>}
         <span className="muted">{run.file}</span>
         {failed && failed !== CANCELED && <span className="field-err">{failed}</span>}
         {s && <TrivyResult summary={s.summary} />}
@@ -252,6 +253,7 @@ function BatchRun({ runs, active, onCancel, onAgain, onRetry }: { runs: Run[]; a
         <h2 id="h-run">파일 {runs.length}개 스캔</h2>
         <span className="panel-meta">{runs[0].projectName} 프로젝트에 저장</span>
       </div>
+      <div className="batch-total" role="status"><span>전송 완료 {sent} / {runs.length} · {runs.filter(r=>r.duplicate).length}개 진행 중인 검사 재사용</span><progress max={runs.length*100} value={runs.reduce((n,r)=>n+r.pct,0)} aria-label="전체 전송 진행률"/></div>
       <ul className="scan-batch-runs">{runs.map((r, i) => <BatchRow key={i} run={r} waiting={up && i > active} />)}</ul>
       <div className="panel-body stack">
         <p className="muted" role="status" style={{ margin: 0 }}>
@@ -351,7 +353,9 @@ function UploadTab({ projects, loaded }: { projects: Project[]; loaded: boolean 
     // several at once (or more onto a list): one row each, one scan each
     const good = all.filter((f) => !why(f)), bad = all.filter(why);
     setFileErr(bad.length ? `비어 있거나${maxMB ? ` ${fmtLimit(maxMB)}를 넘어` : " 너무 커"} 뺀 파일: ${bad.map((f) => f.name).join(", ")}` : "");
-    const kinds = await Promise.all(good.map(sniffKind));
+    const kinds: Kind[] = [];
+    // Bound simultaneous readers and gzip streams on large selections.
+    for (let n=0; n<good.length; n+=4) kinds.push(...await Promise.all(good.slice(n,n+4).map(sniffKind)));
     setFile(null);
     setBatch((b) => [...b, ...good.map((f, i) => { const [name, version] = splitVersion(baseName(f.name)); return { file: f, target: name, ref: version, kind: kinds[i] }; })]);
   };
@@ -395,8 +399,8 @@ function UploadTab({ projects, loaded }: { projects: Project[]; loaded: boolean 
       fd.set("file", it.file); // last: the server reads the fields before the file
       setActive(i);
       try {
-        const { scan_id } = await uploadJob(projectKey, fd, (pct) => patch(i, { pct }), xhr);
-        patch(i, { pct: 100, scanId: scan_id, startedAt: Date.now() });
+        const { scan_id, duplicate } = await uploadJob(projectKey, fd, (pct) => patch(i, { pct }), xhr);
+        patch(i, { pct: 100, duplicate, scanId: scan_id, startedAt: Date.now() });
       } catch (e) {
         const { code, message } = e as ApiError;
         if (code !== "aborted" && code !== "no_space") { patch(i, { error: message }); continue; }

@@ -82,6 +82,10 @@ func (s *server) handleExceptionList(w http.ResponseWriter, r *http.Request, c *
 	cond, args := s.callerProjectsSQL(c, "e", 1)
 	wh := &where{conds: []string{"(e.project_id is null or " + cond + ")"}, args: args}
 	q := r.URL.Query()
+	if q.Get("review") == "false_positive" {
+		wh.add("e.resolution = ?", "false_positive")
+		wh.conds = append(wh.conds, "e.status='approved' and e.expires_at>now() and e.expires_at<=now()+interval '14 days'")
+	}
 	if v := q.Get("status"); v != "" {
 		wh.add(exStatusSQL+" = any(?)", strings.Split(v, ","))
 	}

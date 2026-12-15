@@ -1,3 +1,4 @@
+import { ScanTools } from "../components/ScanTools";
 import FileReview from "../components/FileReview";
 import FileHints, { TrivyResult } from "../components/FileHints";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -84,6 +85,8 @@ export default function Scan() {
       {s && <TrivyResult summary={s.summary} />}
       {s && <PolicyBanner s={s} />}
       {s?.summary.warnings?.map((w) => <div key={w} className="alert alert-warn" role="status"><Icon name="alert" /><span>{w}</span></div>)}
+      {s?.summary.details_expired && <p className="alert alert-warn">보존 기간이 지나 상세 근거와 비교 기록이 삭제됐습니다. 요약만 확인할 수 있습니다.</p>}
+      {s && done && !s.summary.details_expired && s.source!=="recheck" && <ScanTools key={"tools-"+s.id} s={s} project={project?.key} />}
       {s?.review && <FileReview key={s.id} review={s.review} />}
       <FileHints hints={s?.summary.file_hints} />
       {s?.summary.notes?.map((n) => <div key={n} className="alert alert-info" role="status"><Icon name="info" /><span>{n}</span></div>)}
@@ -95,7 +98,7 @@ export default function Scan() {
             <SevTiles c={s?.summary} />
           </section>
 
-          {done && (
+          {done && !s?.summary.details_expired && (
             <section className="panel" aria-labelledby="h-diff">
               <div className="panel-head">
                 <h2 id="h-diff">{prevId ? "이전 스캔 대비" : "이 스캔의 결과"}</h2>
@@ -160,7 +163,7 @@ export default function Scan() {
           </section>
         </aside>
       </div>
-      <FindingDrawer finding={open} onClose={() => setOpen(null)} />
+      <FindingDrawer scan={change==="fixed"?undefined:s?.id} finding={open} onClose={() => setOpen(null)} />
     </>
   );
 }

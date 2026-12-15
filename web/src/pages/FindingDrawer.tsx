@@ -1,3 +1,4 @@
+import { Impact } from "../components/ScanTools";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -62,7 +63,7 @@ const isMember = (role?: ProjectRole | "") => role === "member" || role === "own
 export const canAskFor = (f: Finding, role: ProjectRole | "" | undefined, security: boolean) => isMember(role) || (security && f.kind === "vuln");
 
 /** Side panel with everything known about one finding. */
-export default function FindingDrawer({ finding: f, onClose, showProject = true }: { finding: Finding | null; onClose: () => void; showProject?: boolean }) {
+export default function FindingDrawer({ finding: f, onClose, showProject = true, scan }: { scan?: number; finding: Finding | null; onClose: () => void; showProject?: boolean }) {
   const [ask, setAsk] = useState(false);
   const me = useMe();
   const role = useApi<Project[]>("/projects").data?.find((p) => p.key === f?.project_key)?.my_role;
@@ -98,6 +99,7 @@ export default function FindingDrawer({ finding: f, onClose, showProject = true 
               {f.kind === "vuln" && f.fixed_version && <> <Link to={`/projects/${encodeURIComponent(f.project_key)}/fixes`}>이 패키지의 다른 취약점까지 한 번에 해결하는 버전은 조치 계획에서 봅니다.</Link></>}
               {f.kev && <b className="todo-late"> 실제 공격에 쓰이는 취약점입니다. 먼저 조치하세요.</b>}
               {late?.over && <b className="todo-late"> 조치 기한이 {late.days < 0 ? `${-late.days}일` : "오늘"} 지났습니다.</b>}</span></p>}
+            {scan && f.kind==="vuln" && <Impact key={scan+"-"+f.id} scan={scan} finding={f.id} edit={role==="owner"||isSecurity(me.data)} />}
             {now && <Triage f={now} canEdit={canTriage(role, isSecurity(me.data))} />}
             <dl className="kv">
               <Row label="상태"><StatusBadge status={f.status} />{waiting && <> · {waiting}</>}{f.reopened_count > 0 && <span className="muted"> · 다시 열림 {f.reopened_count}회</span>}</Row>

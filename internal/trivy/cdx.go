@@ -41,6 +41,11 @@ func CycloneDX(pkgs []Package) ([]byte, error) { return CycloneDXWithOS(nil, pkg
 
 // CycloneDXWithOS adds an operating-system component when osi is set; without it trivy sbom ignores OS packages.
 func CycloneDXWithOS(osi *OSInfo, pkgs []Package) ([]byte, error) {
+	return ExportBOM(osi, pkgs, nil, "", nil)
+}
+
+// ExportBOM includes libraries lacking PURLs in a user export. Internal Trivy input still requires a PURL.
+func ExportBOM(osi *OSInfo, pkgs []Package, root map[string]string, coverage string, origins map[Package]string) ([]byte, error) {
 	type prop struct {
 		Name  string `json:"name"`
 		Value string `json:"value"`
@@ -61,10 +66,18 @@ func CycloneDXWithOS(osi *OSInfo, pkgs []Package) ([]byte, error) {
 		if purl == "" {
 			purl = buildPURL(p)
 		}
-		if purl == "" {
+		if purl == "" && root == nil {
 			continue
 		}
 		c := comp{Type: "library", Name: p.Name, Version: p.Version, PURL: purl}
+		if root != nil {
+			if src := origins[p]; src != "" {
+				c.Properties = append(c.Properties, prop{"jasca:evidence", src})
+			}
+			if p.Ecosystem != "" {
+				c.Properties = append(c.Properties, prop{"jasca:ecosystem", p.Ecosystem})
+			}
+		}
 		if p.SrcName != "" {
 			c.Properties = append(c.Properties, prop{"aquasecurity:trivy:SrcName", p.SrcName})
 		}
@@ -76,5 +89,9 @@ func CycloneDXWithOS(osi *OSInfo, pkgs []Package) ([]byte, error) {
 		}
 		comps = append(comps, c)
 	}
-	return json.Marshal(map[string]any{"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1, "components": comps})
+	out := map[string]any{"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1, "components": comps}
+	if root != nil {
+		out["metadata"] = map[string]any{"component": root, "properties": []prop{{"jasca:coverage", coverage}, {"jasca:inventory", "Includes supplied declarations; not proof of installation"}}}
+	}
+	return json.Marshal(out)
 }

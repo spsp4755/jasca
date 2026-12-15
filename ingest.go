@@ -77,7 +77,7 @@ func (s *server) ingest(ctx context.Context, in ingestInput) (*ingestResult, err
 			return err
 		}
 		if sum != nil && in.ScanID == nil {
-			err := tx.QueryRow(ctx, `select id, summary - '{os,packages,warnings,notes,file_hints,coverage,raw_withheld,trivy_vulns,db_updated_at}'::text[] from scans where target_id = $1 and report_sha256 = $2
+			err := tx.QueryRow(ctx, `select id, summary - '{os,packages,warnings,notes,file_hints,coverage,details_expired,raw_withheld,trivy_vulns,db_updated_at}'::text[] from scans where target_id = $1 and report_sha256 = $2
 				and status = 'done' and created_at > now() - interval '10 minutes' order by id desc limit 1`,
 				res.TargetID, sum).Scan(&res.ScanID, &res.Summary)
 			if err == nil {
@@ -114,10 +114,21 @@ func (s *server) ingest(ctx context.Context, in ingestInput) (*ingestResult, err
 		if err != nil {
 			return err
 		}
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"packages"}, []string{"scan_id", "purl", "name", "version", "ecosystem", "path", "src_name", "src_version"},
+		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"packages"}, []string{"scan_id", "purl", "name", "version", "ecosystem", "path", "src_name", "src_version", "evidence_source"},
 			pgx.CopyFromSlice(len(rep.Packages), func(i int) ([]any, error) {
 				p := rep.Packages[i]
-				return []any{res.ScanID, p.PURL, p.Name, p.Version, p.Ecosystem, p.Path, p.SrcName, p.SrcVersion}, nil
+				source := "scanner"
+				if rep.Format == "cyclonedx" {
+					source = "sbom"
+				} else if in.Review != nil {
+					if origin := in.Review.sources[packageKey(p.Ecosystem, p.Name, p.Version)]; origin != "" {
+						source = origin
+					}
+					if in.Review.bomPaths[p.Path] {
+						source = "sbom"
+					}
+				}
+				return []any{res.ScanID, p.PURL, p.Name, p.Version, p.Ecosystem, p.Path, p.SrcName, p.SrcVersion, source}, nil
 			})); err != nil {
 			return err
 		}
@@ -282,7 +293,10 @@ func (s *server) trimRaw(ctx context.Context, targetID int64) error {
 			where `+one+` and sc.created_at < now() - make_interval(days => $2)
 			and sc.id not in (select id from (select id, row_number() over (partition by target_id order by created_at desc, id desc) rn
 				from scans where `+one+`) x where rn <= $1)),
-		raw as (update scans set raw = null, file_review = null where id in (select id from old) and (raw is not null or file_review is not null)),
+		raw as (update scans s set raw=null, file_review=null,
+           summary=case when old.inventory then s.summary else s.summary || '{"details_expired":true}'::jsonb end
+           from old where s.id=old.id and (s.raw is not null or s.file_review is not null
+             or (old.inventory is not true and not(s.summary ? 'details_expired')))),
 		pk as (delete from packages where scan_id in (select id from old where inventory is not true)),
 		ch as (delete from scan_changes where scan_id in (select id from old where inventory is not true))
 		delete from scan_findings where scan_id in (select id from old where inventory is not true)`,

@@ -1,3 +1,4 @@
+import { EngineStatus } from "../components/ScanTools";
 import { Link, useNavigate } from "react-router-dom";
 import { isAdmin, useAuthConfig, useDashboard, useMe } from "../api/hooks";
 import { SEVERITIES, type Counts, type Dashboard, type FindingOrigin, type PolicyResult } from "../api/types";
@@ -30,6 +31,7 @@ export default function Home() {
             <Link to="/scan" className="btn btn-primary"><Icon name="scan" />스캔하기</Link>
           </>
         } />
+      {isAdmin(me) && <EngineStatus />}
       {isAdmin(me) && <SystemNotice skip={me?.vuln_db?.stale ? ["trivy_db"] : []} />}
       {q.isError ? (
         <div className="alert alert-danger" role="alert">

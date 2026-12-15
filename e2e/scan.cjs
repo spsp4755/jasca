@@ -55,6 +55,12 @@ L.run(async () => {
   await review.getByRole("searchbox").fill("lodash");
   await review.getByText("lodash 4.17.15", { exact: true }).waitFor();
   L.ok(scan.review.sha256 === require("crypto").createHash("sha256").update(fs.readFileSync(tgz)).digest("hex"), "upload hash matches the original tarball");
+  const counts = Object.values(scan.review.file_coverage);
+  L.ok(counts.reduce((a,b) => a+b,0) === scan.review.files, "each enumerated file counts once");
+  const bom = await kim.api.get(`/scans/${id}/export?format=sbom`);
+  L.ok(bom.bomFormat === "CycloneDX" && bom.components.some(c => c.name === "lodash" && c.version === "4.17.15"), "SBOM includes the detected library");
+  const vex = await kim.api.get(`/scans/${id}/export?format=vex`);
+  L.ok(vex.vulnerabilities.some(v => v.analysis.state === "in_triage"), "unreviewed vulnerabilities default to in_triage");
   await L.shot(page, "scan-result");
   const raw = await (await kim.ctx.request.get(`${L.BASE}/api/v1/scans/${id}/raw`)).json();
   L.ok(raw.ArtifactName === "lodash-app" && raw.SchemaVersion === 2 && raw.Results.length > 0, `the downloaded report names the target, not the server's work directory (${raw.ArtifactName})`);

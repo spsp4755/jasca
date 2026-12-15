@@ -77,11 +77,12 @@ export default function Exceptions() {
   // Each view asks the server for its own rows. The API returns the newest 500, so filtering one shared list here
   // would hide an older request that still waits for a decision behind everybody else's newer ones.
   const list = (view: Record<string, string>) => `/exceptions${qs({ project: onlyProject ?? undefined, id: onlyID ?? undefined, ...view })}`;
+  const reviewQ = useApi<ExceptionItem[]>(list({ review: "false_positive" }));
   const allQ = useApi<ExceptionItem[]>(list({}));
   const mineQ = useApi<ExceptionItem[]>(list({ mine: "true" }));
   const pendingQ = useApi<ExceptionItem[]>(sec ? list({ status: "pending" }) : null);
   const all = allQ.data ?? [], mine = mineQ.data ?? [], pending = pendingQ.data ?? [];
-  const q = tab === "pending" ? pendingQ : tab === "all" ? allQ : mineQ;
+  const q = tab === "review" ? reviewQ : tab === "pending" ? pendingQ : tab === "all" ? allQ : mineQ;
   const rows = q.data ?? [];
 
   const close = () => { setAct(null); setNote(""); };
@@ -132,7 +133,7 @@ export default function Exceptions() {
         : <PageHeader title="예외" description="위험 수용·오탐 처리 요청입니다. 만료일이 지나면 결과가 자동으로 다시 열립니다." />}
       {(onlyProject || onlyID) && <p className="muted">{onlyProject ? `프로젝트 ${onlyProject}` : `예외 #${onlyID}`}만 보고 있습니다. <Link to="/exceptions">모두 보기</Link></p>}
       {!approvals && <Tabs label="예외 구분" value={tab} onChange={setTab}
-        tabs={[{ id: "mine", label: "내 요청", count: mine.length }, { id: "pending", label: "승인 대기", count: pending.length, hidden: !sec }, { id: "all", label: "전체", count: all.length }]} />}
+        tabs={[{ id: "mine", label: "내 요청", count: mine.length }, { id: "pending", label: "승인 대기", count: pending.length, hidden: !sec }, { id: "review", label: "오탐 재검토 · 14일 이내 만료", count: reviewQ.data?.length ?? 0 }, { id: "all", label: "전체", count: all.length }]} />}
       {q.error && <div className="alert alert-danger" role="alert">{q.error.message}</div>}
       {rows.length >= 500 && <p className="muted">가장 최근 500건만 보입니다.{!onlyProject && " 더 오래된 예외는 프로젝트 화면의 예외 탭에서 프로젝트별로 볼 수 있습니다."}</p>}
       <div {...(approvals ? {} : { role: "tabpanel", id: `tabpanel-${tab}`, "aria-labelledby": `tab-${tab}` })} className="panel">

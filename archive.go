@@ -243,9 +243,7 @@ func (x *extractor) nested(dir string, depth int) error {
 		}
 		if x.left = left; !errors.Is(err, errNotArchive) {
 			x.skipped++
-			if len(x.skippedPaths) < 100 {
-				x.skippedPaths = append(x.skippedPaths, p)
-			}
+			x.skippedPaths = append(x.skippedPaths, p)
 		}
 	}
 	return nil
