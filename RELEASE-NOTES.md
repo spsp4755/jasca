@@ -1,12 +1,15 @@
-# JASCA v1.8.1
+# JASCA v1.9.0
 
-내장 Trivy의 Zstandard 압축 해제 라이브러리에서 발견된 HIGH 취약점 [CVE-2026-116591](https://github.com/advisories/GHSA-fpmh-frq8-7rj8)을 수정했습니다. github.com/klauspost/compress를 v1.20.1에서 v1.20.5로 올렸습니다.
-
-배포 스크립트는 이제 동봉한 취약점 DB로 최종 서비스 이미지 파일을 검사합니다. HIGH 또는 CRITICAL이 탐지되면 릴리스 준비를 중단합니다.
+- 검사 상세에서 CycloneDX 1.5 SBOM과 VEX, Excel 보고서를 내려받을 수 있습니다. 인쇄 화면에서 PDF로 저장할 수 있습니다.
+- 파일과 동봉한 SBOM의 구성 요소를 대조하고 버전 차이, 한쪽에만 있는 패키지, 파일별 분석 범위를 표시합니다.
+- 같은 대상의 이전 검사와 비교하고 영향 판단의 근거를 기록할 수 있습니다. 오탐 예외는 만료 14일 전부터 재검토 목록에 표시됩니다.
+- 진행 중인 동일 검사 재사용, 일괄 전송 진행률, 관리자 홈의 검사 엔진과 DB 갱신 상태를 추가했습니다.
 
 ## 설치 및 업그레이드
 
-SHA256SUMS로 파일을 검증하고 DEPLOY-OFFLINE.md에 따라 jasca-v1.8.1.tar.gz와 jasca.yaml을 사용하세요. v1.8.0 사용자는 기존 DB와 PVC, 설정을 유지하고 서비스 이미지만 교체하면 됩니다. v1.8.0과 같은 검사 데이터를 사용 중이라면 다시 업로드할 필요가 없습니다. PostgreSQL은 기존 서버를 사용합니다.
+SHA256SUMS로 파일을 확인하고 DEPLOY-OFFLINE.md를 따라 설치하세요. 기존 PostgreSQL을 백업하고 설정과 PVC를 유지한 채 jasca-v1.9.0.tar.gz로 교체하세요. 첫 기동 시 마이그레이션 014와 015가 자동 적용됩니다. 기존 검사에는 새 버전별 관측값과 근거가 소급 생성되지 않습니다. 필요하면 다시 검사하세요.
+
+jasca.yaml에서 DB 포트와 업로드·압축 해제 용량은 기본값 예시로 주석 처리했습니다. 별도 값을 사용하면 해당 줄을 활성화하고 이전 설정을 유지하세요.
 
 ## 오프라인 검사 데이터
 
@@ -17,6 +20,6 @@ SHA256SUMS로 파일을 검증하고 DEPLOY-OFFLINE.md에 따라 jasca-v1.8.1.ta
 | db.tar.gz | 취약점 DB (서버 검사 필수) | 2026-12-14 |
 | javadb.tar.gz | Java DB (JAR·WAR·EAR 검사) | 2026-12-14 |
 | known_exploited_vulnerabilities.json | 악용 정보 → CISA KEV | 2026-12-11 |
-| epss_scores-current.csv.gz | 악용 정보 → EPSS | 2026-12-13 |
+| epss_scores-current.csv.gz | 악용 정보 → EPSS | 2026-12-14 |
 
 출처는 Aqua Security Trivy DB와 Java DB, CISA KEV, FIRST EPSS입니다. 시간이 지나면 배포 가이드에 따라 새 데이터로 갱신하세요.

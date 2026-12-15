@@ -1,4 +1,4 @@
-# JASCA v1.8.1 — 폐쇄망 배포 / 데이터 보존
+# JASCA v1.9.0 — 폐쇄망 배포 / 데이터 보존
 
 ## 가장 중요한 점
 
@@ -18,7 +18,7 @@
 
 | 파일 | 용도 |
 |---|---|
-| jasca-v1.8.1.tar.gz | Linux/amd64 서비스 이미지 `jasca:v1.8.1`만 포함(Trivy 0.76.2 실행 파일 포함) |
+| jasca-v1.9.0.tar.gz | Linux/amd64 서비스 이미지 `jasca:v1.9.0`만 포함(Trivy 0.76.2 실행 파일 포함) |
 | jasca.yaml | Secret·ConfigMap·PVC·Deployment·Service·Ingress. 사내 PostgreSQL 접속 정보까지 이 파일 하나에 적습니다 |
 | db.tar.gz, javadb.tar.gz | 릴리스 날짜 기준 Trivy 취약점 DB와 Java DB. 설치 뒤 **관리 → Trivy DB**에서 올립니다(아래 "Trivy DB 오프라인 갱신"). 시간이 지났으면 새로 받으세요 |
 | known_exploited_vulnerabilities.json, epss_scores-current.csv.gz | 릴리스 날짜 기준 악용 정보(CISA KEV 목록, EPSS 점수). 선택 사항이며 설치 뒤 **관리 → Trivy DB → 악용 정보**에서 올립니다(아래 "악용 정보 오프라인 갱신") |
@@ -34,15 +34,15 @@
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS # 이번에 반입한 파일 검증
-podman load -i jasca-v1.8.1.tar.gz
-podman image inspect jasca:v1.8.1 --format '{{.Os}}/{{.Architecture}}'
+podman load -i jasca-v1.9.0.tar.gz
+podman image inspect jasca:v1.9.0 --format '{{.Os}}/{{.Architecture}}'
 ```
 
 **Podman load만으로 Kubernetes containerd에 이미지가 등록되지는 않습니다.** 실행 가능한 모든 워커의 실제 CRI에 반입하세요.
 
 ```sh
 # 일반 containerd
-sudo ctr -n k8s.io images import jasca-v1.8.1.tar.gz
+sudo ctr -n k8s.io images import jasca-v1.9.0.tar.gz
 # k3s는 sudo k3s ctr images import, RKE2는 해당 런타임의 socket/ctr 사용.
 ```
 
@@ -61,7 +61,7 @@ Namespace `jasca`는 미리 생성되어 있다고 가정합니다(`kubectl crea
    | 받은 값 | `jasca.yaml`의 항목 |
    |---|---|
    | Host | `JASCA_DB_HOST` |
-   | Port | `JASCA_DB_PORT` |
+   | Port | `JASCA_DB_PORT` (기본 5432, 다른 포트를 쓰면 주석을 풀고 지정) |
    | Database | `JASCA_DB_DATABASE` |
    | User | `JASCA_DB_USER` |
    | Schema | `JASCA_DB_SCHEMA` |
@@ -76,6 +76,7 @@ Namespace `jasca`는 미리 생성되어 있다고 가정합니다(`kubectl crea
 4. 기본 StorageClass가 없으면 PVC `jasca-data`(기본 30Gi)의 `storageClassName`을 지정. ReadWriteOnce 하나면 됩니다(replicas 1).
 5. Ingress TLS 항목은 생략했습니다. 사내 앞단/LB/Ingress 공용 인증서로 **HTTPS**를 제공하세요.
 6. 스캔 파일 업로드 상한은 기본 2GiB입니다. Ingress의 `proxy-body-size`(예: `2100m`, 상한보다 조금 크게)와 읽기·쓰기 제한 시간(600초)이 이 값 이상이어야 합니다. `proxy-request-buffering: "off"`로 큰 업로드를 컨트롤러 디스크에 쌓지 않게 합니다. 상한을 바꾸면 ConfigMap의 `JASCA_MAX_SCAN_UPLOAD_MB`와 함께 바꾸세요.
+   기본값(업로드 2048 MiB, 압축 해제 4096 MiB)을 변경하려면 jasca.yaml에서 JASCA_MAX_SCAN_UPLOAD_MB와 JASCA_MAX_EXTRACT_MB의 주석을 풀고 값을 지정하세요.
 7. Trivy는 임시 파일을 `/tmp`(emptyDir 2Gi)에, 취약점 DB를 `/data/trivy`에 씁니다. Pod 메모리 한도는 2Gi입니다. 큰 이미지를 스캔하면 늘려야 할 수 있습니다.
 
 ```sh
